@@ -60,17 +60,33 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 
 	var usr strings.Builder
 	if len(req.History) > 0 {
-		usr.WriteString("近期上下文（仅供参考人名/代词/语气，不要重复翻译）：\n")
+		const maxHistoryRunes = 600
+		used := 0
+		var histBuf strings.Builder
 		for _, h := range req.History {
 			o := strings.TrimSpace(h.Original)
 			t := strings.TrimSpace(h.Translation)
-			if o != "" && t != "" {
-				usr.WriteString(fmt.Sprintf("- %s => %s\n", o, t))
-			} else if t != "" {
-				usr.WriteString(fmt.Sprintf("- %s\n", t))
+			if t == "" || strings.HasPrefix(t, "{") || strings.Contains(t, "\"blocks\"") {
+				continue
 			}
+			line := ""
+			if o != "" {
+				line = fmt.Sprintf("- %s => %s\n", o, t)
+			} else {
+				line = fmt.Sprintf("- %s\n", t)
+			}
+			lr := len([]rune(line))
+			if used+lr > maxHistoryRunes {
+				break
+			}
+			histBuf.WriteString(line)
+			used += lr
 		}
-		usr.WriteString("\n")
+		if histBuf.Len() > 0 {
+			usr.WriteString("近期上下文（仅供参考人名/代词/语气，不要重复翻译）：\n")
+			usr.WriteString(histBuf.String())
+			usr.WriteString("\n")
+		}
 	}
 
 	switch req.Mode {

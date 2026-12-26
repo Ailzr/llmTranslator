@@ -305,3 +305,21 @@ func TestAnthropicClientURLAndStreaming(t *testing.T) {
 		t.Fatalf("expected first block type=image, got %#v", imgBlock)
 	}
 }
+
+func TestBuildMessagesCapsHistory(t *testing.T) {
+	big := strings.Repeat("甲", 400)
+	_, usr := BuildMessages(Request{
+		Mode: ModeImageReplace,
+		History: []HistoryTurn{
+			{Translation: `{"blocks":[{"box":[0,0,10,10],"text":"bad"}]}`},
+			{Translation: big},
+			{Translation: big},
+		},
+	})
+	if strings.Contains(usr, `"blocks"`) {
+		t.Fatalf("JSON blob must not be injected into prompt history: %q", usr)
+	}
+	if len([]rune(usr)) > 700 {
+		t.Fatalf("expected history budget to cap user prompt, got %d runes", len([]rune(usr)))
+	}
+}

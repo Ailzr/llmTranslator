@@ -164,3 +164,27 @@ func TestFrameStabilityThresholds(t *testing.T) {
 		t.Fatalf("expected tiny noise jitter to count as same frame")
 	}
 }
+
+func TestHistorySanitizationAndBackoff(t *testing.T) {
+	if got := sanitizeHistoryText(`{"blocks":[{"box":[1,2,3,4],"text":"loop...`, 220); got != "" {
+		t.Fatalf("expected broken JSON blob to be rejected, got %q", got)
+	}
+	long := make([]rune, 500)
+	for i := range long {
+		long[i] = '汉'
+	}
+	if got := len([]rune(sanitizeHistoryText(string(long), 220))); got != 220 {
+		t.Fatalf("expected capped rune length 220, got %d", got)
+	}
+
+	if shouldCancelInFlight(utils.FrameDiffMetrics{MAD: 0.8, ChangedRatio: 0.015}) {
+		t.Fatalf("small sparkline jitter must NOT cancel an in-flight request")
+	}
+	if !shouldCancelInFlight(utils.FrameDiffMetrics{MAD: 5.0, ChangedRatio: 0.08}) {
+		t.Fatalf("real scene/page change must cancel an in-flight request")
+	}
+
+	if autoWatchBackoff(0) != 0 || autoWatchBackoff(1).Seconds() != 2 || autoWatchBackoff(2).Seconds() != 4 || autoWatchBackoff(5).Seconds() != 15 {
+		t.Fatalf("unexpected backoff schedule")
+	}
+}

@@ -173,6 +173,29 @@ func (mw *MainWindow) snapshotHistory() []llm.HistoryTurn {
 	return out
 }
 
+func isBrokenJSONBlob(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "{") ||
+		strings.HasPrefix(trimmed, "```json") ||
+		strings.Contains(trimmed, `"blocks":`) ||
+		strings.Contains(trimmed, `"box":`)
+}
+
+func sanitizeHistoryText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || isBrokenJSONBlob(s) {
+		return ""
+	}
+	r := []rune(s)
+	if maxRunes > 0 && len(r) > maxRunes {
+		return string(r[:maxRunes])
+	}
+	return s
+}
+
 func (mw *MainWindow) appendHistory(orig, translation string) {
 	translation = strings.TrimSpace(translation)
 	if translation == "" {
@@ -182,12 +205,16 @@ func (mw *MainWindow) appendHistory(orig, translation string) {
 	mw.stateMu.Lock()
 	mw.lastTranslationText = translation
 	if maxTurns > 0 {
-		mw.history = append(mw.history, llm.HistoryTurn{
-			Original:    strings.TrimSpace(orig),
-			Translation: translation,
-		})
-		if len(mw.history) > maxTurns {
-			mw.history = mw.history[len(mw.history)-maxTurns:]
+		cleanTrans := sanitizeHistoryText(translation, 220)
+		cleanOrig := sanitizeHistoryText(orig, 180)
+		if cleanTrans != "" {
+			mw.history = append(mw.history, llm.HistoryTurn{
+				Original:    cleanOrig,
+				Translation: cleanTrans,
+			})
+			if len(mw.history) > maxTurns {
+				mw.history = mw.history[len(mw.history)-maxTurns:]
+			}
 		}
 	}
 	mw.stateMu.Unlock()
@@ -467,6 +494,11 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			return true
 		}
 		if rawFallback != "" {
+			if isBrokenJSONBlob(rawFallback) {
+				logHelper.Warn("模型返回的区域 JSON 不完整或被截断，已跳过写入上下文 (len=%d)", len(rawFallback))
+				mw.showStatusOnTargetColored(rect, true, "输出被截断或格式异常（已跳过）", statusDotRed)
+				return false
+			}
 			// 模型未返回结构化 JSON 时优雅回退为字幕卡片
 			hud := mw.Renderer.RenderSubtitleHUD(rect.Dx(), rect.Dy(), img, rawFallback, opts)
 			if hud != nil {
@@ -627,6 +659,26 @@ func isSameFrame(d utils.FrameDiffMetrics) bool {
 	return d.MAD < 1.2 && d.ChangedRatio < 0.006
 }
 
+func shouldCancelInFlight(diff utils.FrameDiffMetrics) bool {
+	// 小幅局部抖动（如监控折线图刷新、Live2D 眨眼）不中断在途请求；真正翻页/切对话才取消。
+	return diff.MAD >= 2.0 || diff.ChangedRatio >= 0.04
+}
+
+func autoWatchBackoff(consecutiveCancels int) time.Duration {
+	switch {
+	case consecutiveCancels <= 0:
+		return 0
+	case consecutiveCancels == 1:
+		return 2 * time.Second
+	case consecutiveCancels == 2:
+		return 4 * time.Second
+	case consecutiveCancels == 3:
+		return 8 * time.Second
+	default:
+		return 15 * time.Second
+	}
+}
+
 func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 	defer logHelper.RecoverPanic("auto-watch-loop")
 	defer func() {
@@ -641,12 +693,18 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	const minDispatchGap = 1500 * time.Millisecond
+
 	var (
-		sigMu             sync.Mutex
-		hasLastTranslated bool
-		lastTranslatedSig [utils.FrameSigEdge * utils.FrameSigEdge]uint8
-		inFlightSig       [utils.FrameSigEdge * utils.FrameSigEdge]uint8
-		hasInFlight       bool
+		sigMu              sync.Mutex
+		hasLastTranslated  bool
+		lastTranslatedSig  [utils.FrameSigEdge * utils.FrameSigEdge]uint8
+		inFlightSig        [utils.FrameSigEdge * utils.FrameSigEdge]uint8
+		hasInFlight        bool
+		consecutiveCancels int
+		cooldownUntil      time.Time
+		lastDispatchAt     time.Time
+
 		hasPrev           bool
 		prevSig           [utils.FrameSigEdge * utils.FrameSigEdge]uint8
 		stableCount       int
@@ -709,12 +767,14 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				stableCount++
 				softMovingTicks = 0
 			} else {
-				// 仍处于平滑翻页或 Galgame 逐字输出阶段：若只是极小范围持续微动（如 Live2D 呼吸/眨眼），
-				// 在累计等待约 4~5 秒后允许兜底触发，以免永远卡在“等待稳定”。
-				if diffPrev.MAD < 2.5 {
-					softMovingTicks++
-				} else {
-					softMovingTicks = 0
+				sigMu.Lock()
+				inFlight := hasInFlight
+				cancels := consecutiveCancels
+				sigMu.Unlock()
+
+				// 若有请求正在飞且当前仅是极小局部抖动（如监控折线图/眨眼），保留在途请求，避免无限取消循环。
+				if inFlight && !shouldCancelInFlight(diffPrev) {
+					continue
 				}
 				if diffPrev.MAD < 1.5 && translatedCurrent {
 					sigMu.Lock()
@@ -724,19 +784,32 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 						continue
 					}
 				}
+				// 仍处于平滑翻页或 Galgame 逐字输出阶段：仅在非持续变动降频状态时允许 Live2D 微动兜底触发。
+				if diffPrev.MAD < 2.5 && cancels < 2 {
+					softMovingTicks++
+				} else {
+					softMovingTicks = 0
+				}
 				if softMovingTicks >= 12 && !translatedCurrent {
 					stableCount = 2
 					softMovingTicks = 0
 				} else {
 					stableCount = 0
 					translatedCurrent = false
-					sigMu.Lock()
-					hasInFlight = false
-					sigMu.Unlock()
-					mw.cancelActiveTranslation()
+					if inFlight && shouldCancelInFlight(diffPrev) {
+						sigMu.Lock()
+						hasInFlight = false
+						consecutiveCancels++
+						cancels = consecutiveCancels
+						cooldownUntil = time.Now().Add(autoWatchBackoff(cancels))
+						sigMu.Unlock()
+						mw.cancelActiveTranslation()
+					}
 					if useOverlay {
 						label := "等待画面稳定..."
-						if diffPrev.MAD < 1.5 && diffPrev.ChangedRatio < 0.04 {
+						if cancels >= 3 {
+							label = "画面持续变动，已降频等待稳定..."
+						} else if diffPrev.MAD < 1.5 && diffPrev.ChangedRatio < 0.04 {
 							label = "等待文字出完..."
 						}
 						mw.showStatusOnTargetColored(targetRect, true, label, statusDotAmber)
@@ -748,10 +821,17 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			if stableCount < 2 || translatedCurrent {
 				continue
 			}
+
+			now := time.Now()
 			sigMu.Lock()
+			inCooldown := !cooldownUntil.IsZero() && now.Before(cooldownUntil)
+			tooSoon := !lastDispatchAt.IsZero() && now.Sub(lastDispatchAt) < minDispatchGap
 			sameAsTranslated := hasLastTranslated && isSameFrame(utils.ComputeFrameDiff(sig, lastTranslatedSig))
 			sameAsInFlight := hasInFlight && isSameFrame(utils.ComputeFrameDiff(sig, inFlightSig))
 			sigMu.Unlock()
+			if inCooldown || tooSoon {
+				continue
+			}
 			if sameAsTranslated || sameAsInFlight {
 				translatedCurrent = true
 				continue
@@ -760,6 +840,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			sigMu.Lock()
 			hasInFlight = true
 			inFlightSig = sig
+			lastDispatchAt = now
 			sigMu.Unlock()
 			translatedCurrent = true
 			rectCopy := targetRect
@@ -774,6 +855,8 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				if completed {
 					hasLastTranslated = true
 					lastTranslatedSig = sigCopy
+					consecutiveCancels = 0
+					cooldownUntil = time.Time{}
 				}
 				sigMu.Unlock()
 			}()
