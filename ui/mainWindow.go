@@ -36,6 +36,7 @@ type MainWindow struct {
 	lastOverlayAnchor    uintptr
 	lastTranslationText  string
 	history              []llm.HistoryTurn
+	frameCache           *frameTranslationCache
 	cancelTranslate      context.CancelFunc
 	translateSeq         uint64
 	autoWatchCancel      context.CancelFunc
@@ -61,6 +62,7 @@ func Init() {
 
 	mw.App = app.New()
 	mw.Renderer = overlay.NewRenderer()
+	mw.frameCache = newFrameTranslationCache(defaultFrameCacheMaxEntries)
 	ov, ovErr := overlay.New()
 	if ovErr != nil {
 		logHelper.Warn("初始化原生覆盖层失败，将回退至独立窗口模式: %v", ovErr)

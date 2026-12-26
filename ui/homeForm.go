@@ -182,7 +182,7 @@ func createHomeForm() *widget.Form {
 			updatingWindowSelect = false
 		}
 		statusLabel.SetText(fmt.Sprintf(
-			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮",
+			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮 | 画面缓存：%d 页",
 			profileDesc,
 			displayModeLabel(configs.Setting.AppSetting.DisplayMode),
 			overlayDesc,
@@ -190,6 +190,7 @@ func createHomeForm() *widget.Form {
 			formatCaptureTargetSummary(),
 			watchDesc,
 			mw.HistoryCount(),
+			mw.CacheCount(),
 		))
 	}
 
@@ -237,6 +238,9 @@ func createHomeForm() *widget.Form {
 	})
 	clearHistoryBtn := widget.NewButton("清空上下文记忆", func() {
 		mw.ClearHistory()
+	})
+	clearCacheBtn := widget.NewButton("清空画面缓存", func() {
+		mw.ClearCache()
 	})
 
 	translateInput := widget.NewMultiLineEntry()
@@ -298,7 +302,7 @@ func createHomeForm() *widget.Form {
 			{Text: "窗口捕捉源", Widget: windowSelect},
 			{Text: "其他方式", Widget: container.NewGridWithColumns(2, pickBtn, clearBindBtn)},
 			{Text: "快捷控制", Widget: container.NewGridWithColumns(2, watchBtn, overlayBtn)},
-			{Text: "连接与记忆", Widget: container.NewGridWithColumns(2, testBtn, clearHistoryBtn)},
+			{Text: "连接与记忆", Widget: container.NewGridWithColumns(3, testBtn, clearHistoryBtn, clearCacheBtn)},
 			{Text: "连接状态", Widget: connStatus},
 			{Text: "文本测试", Widget: translateInput},
 			{Text: "操作", Widget: container.NewGridWithColumns(2, translateBtn, copyBtn)},

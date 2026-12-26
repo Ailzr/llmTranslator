@@ -245,6 +245,76 @@ func (mw *MainWindow) HistoryCount() int {
 	return len(mw.history)
 }
 
+func (mw *MainWindow) getFrameCache() *frameTranslationCache {
+	mw.stateMu.Lock()
+	defer mw.stateMu.Unlock()
+	if mw.frameCache == nil {
+		mw.frameCache = newFrameTranslationCache(defaultFrameCacheMaxEntries)
+	}
+	return mw.frameCache
+}
+
+// ClearCache 清空画面译文 LRU 缓存。
+func (mw *MainWindow) ClearCache() {
+	mw.getFrameCache().Clear()
+	mw.notifyStateChanged()
+}
+
+// CacheCount 返回当前已缓存的画面译文条数。
+func (mw *MainWindow) CacheCount() int {
+	return mw.getFrameCache().Len()
+}
+
+func (mw *MainWindow) setLastTranslationText(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	mw.stateMu.Lock()
+	mw.lastTranslationText = text
+	mw.stateMu.Unlock()
+}
+
+func (mw *MainWindow) applyCachedFrame(rect image.Rectangle, img *image.RGBA, entry frameCacheEntry, useOverlay bool, anchorHWND uintptr) {
+	opts := mw.renderOptions()
+	if entry.IsEmpty {
+		if useOverlay {
+			mw.Overlay.Hide()
+		}
+		return
+	}
+	if entry.IsSubtitle {
+		if useOverlay {
+			if hud := mw.Renderer.RenderSubtitleHUD(rect.Dx(), rect.Dy(), img, entry.Subtitle, opts); hud != nil {
+				if err := mw.Overlay.Show(rect, hud); err != nil {
+					logHelper.Warn("显示缓存字幕覆盖层失败: %v", err)
+				}
+				mw.storeLastOverlay(rect, hud, anchorHWND)
+			}
+		} else {
+			mw.showWindowText(entry.Subtitle)
+		}
+		mw.setLastTranslationText(entry.Subtitle)
+		return
+	}
+	if len(entry.Blocks) > 0 && useOverlay {
+		if overlayImg := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, entry.Blocks, opts); overlayImg != nil {
+			if err := mw.Overlay.Show(rect, overlayImg); err != nil {
+				logHelper.Warn("显示缓存原位覆盖层失败: %v", err)
+			}
+			mw.storeLastOverlay(rect, overlayImg, anchorHWND)
+		}
+		var joined strings.Builder
+		for i, b := range entry.Blocks {
+			if i > 0 {
+				joined.WriteByte('\n')
+			}
+			joined.WriteString(b.Text)
+		}
+		mw.setLastTranslationText(joined.String())
+	}
+}
+
 // CopyLastTranslation 复制最近一次翻译结果到系统剪贴板。
 func (mw *MainWindow) CopyLastTranslation() {
 	mw.stateMu.Lock()
@@ -420,6 +490,19 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		return false
 	}
 
+	cacheKey := currentFrameCacheKey()
+	frameSig := utils.ComputeFrameSignature(img)
+	frameW, frameH := img.Bounds().Dx(), img.Bounds().Dy()
+	// 自动监测模式优先查 LRU 画面缓存：漫画回翻与二游主菜单往返可直接秒开，不闪加载条、不调模型。
+	// 手动热键触发则强制重译并覆盖缓存，方便修正不满意的译文。
+	if fromAutoWatch {
+		if cached, hit := mw.getFrameCache().Lookup(cacheKey, frameSig, frameW, frameH); hit {
+			logHelper.WriteInfo("命中画面翻译缓存: mode=%s blocks=%d empty=%v", cacheKey.DisplayMode, len(cached.Blocks), cached.IsEmpty)
+			mw.applyCachedFrame(rect, img, cached, useOverlay, anchorHWND)
+			return true
+		}
+	}
+
 	// 无论手动触发还是自动监测翻页，调用 LLM 时立刻展示带计时的加载胶囊，让用户明确感知已触发。
 	var (
 		loadingMu        sync.Mutex
@@ -488,6 +571,8 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				if fromAutoWatch {
 					haltLoading()
 					mw.Overlay.Hide()
+					mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
+					mw.notifyStateChanged()
 					return true
 				}
 				// 手动触发未检测到漫画气泡时继续回退纯 VLM，兼容特殊字体游戏画面。
@@ -562,6 +647,10 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 						joined.WriteString(b.Text)
 						origJoined.WriteString(b.Original)
 					}
+					mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{
+						Blocks:   mappedBlocks,
+						Original: origJoined.String(),
+					})
 					mw.appendHistory(origJoined.String(), joined.String())
 					return true
 				}
@@ -576,6 +665,10 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 						_ = mw.Overlay.Show(rect, hud)
 						mw.storeLastOverlay(rect, hud, anchorHWND)
 					}
+					mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{
+						IsSubtitle: true,
+						Subtitle:   rawFallback,
+					})
 					mw.appendHistory("", rawFallback)
 					return true
 				}
@@ -584,6 +677,8 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				} else {
 					mw.showStatusOnTargetColored(rect, true, "未检测到有效台词", statusDotAmber)
 				}
+				mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
+				mw.notifyStateChanged()
 				return true
 			}
 		}
@@ -645,6 +740,10 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				joined.WriteString(b.Text)
 				origJoined.WriteString(b.Original)
 			}
+			mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{
+				Blocks:   blocks,
+				Original: origJoined.String(),
+			})
 			mw.appendHistory(origJoined.String(), joined.String())
 			return true
 		}
@@ -660,6 +759,10 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				_ = mw.Overlay.Show(rect, hud)
 				mw.storeLastOverlay(rect, hud, anchorHWND)
 			}
+			mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{
+				IsSubtitle: true,
+				Subtitle:   rawFallback,
+			})
 			mw.appendHistory("", rawFallback)
 			return true
 		}
@@ -669,6 +772,8 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		} else {
 			mw.showStatusOnTargetColored(rect, true, "未检测到文字", statusDotAmber)
 		}
+		mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
+		mw.notifyStateChanged()
 		return true
 	}
 
@@ -728,9 +833,15 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		} else {
 			mw.showStatusOnTargetColored(rect, useOverlay, "未检测到文字", statusDotAmber)
 		}
+		mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
+		mw.notifyStateChanged()
 		return true
 	}
 	renderProgress(result, true)
+	mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{
+		IsSubtitle: true,
+		Subtitle:   result,
+	})
 	mw.appendHistory("", result)
 	return true
 }
