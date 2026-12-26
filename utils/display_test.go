@@ -28,3 +28,15 @@ func TestSelectDisplayBounds(t *testing.T) {
 		t.Fatalf("expected empty rect for no displays, got %v", got)
 	}
 }
+
+func TestBGRAToOpaqueRGBA(t *testing.T) {
+	src := []byte{10, 20, 30, 0, 255, 128, 64, 123, 99} // trailing incomplete byte must be ignored
+	dst := make([]byte, 8)
+	bgraToOpaqueRGBA(src, dst)
+	want := []byte{30, 20, 10, 255, 64, 128, 255, 255}
+	for i := range want {
+		if dst[i] != want[i] {
+			t.Fatalf("byte %d: got %d, want %d", i, dst[i], want[i])
+		}
+	}
+}

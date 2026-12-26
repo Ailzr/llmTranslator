@@ -4,6 +4,7 @@ import (
 	"fyne.io/fyne/v2"
 	"golang.design/x/hotkey"
 	"image"
+	"image/color"
 	"testing"
 )
 
@@ -74,4 +75,50 @@ func TestMapSelectionToScreen(t *testing.T) {
 	if screen != image.Rect(2070, 300, 2670, 600) {
 		t.Fatalf("unexpected right screenSel: %v", screen)
 	}
+}
+
+func TestNormalizeSelectionRect(t *testing.T) {
+	got := normalizeSelectionRect(500, 400, -20, 1200, 400, 800)
+	want := image.Rect(0, 400, 400, 800)
+	if got != want {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestRGBAToBGRA(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	src.SetRGBA(0, 0, colorRGBA(100, 150, 200, 120))
+	src.SetRGBA(1, 0, colorRGBA(10, 20, 30, 255))
+
+	dst := make([]byte, 8)
+	rgbaToBGRA(src, dst, false)
+	want := []byte{200, 150, 100, 255, 30, 20, 10, 255}
+	for i := range want {
+		if dst[i] != want[i] {
+			t.Fatalf("normal byte %d: got %d, want %d", i, dst[i], want[i])
+		}
+	}
+
+	rgbaToBGRA(src, dst, true)
+	wantDim := []byte{100, 75, 50, 255, 15, 10, 5, 255}
+	for i := range wantDim {
+		if dst[i] != wantDim[i] {
+			t.Fatalf("dim byte %d: got %d, want %d", i, dst[i], wantDim[i])
+		}
+	}
+
+	// Sub-image with non-zero origin
+	sub := src.SubImage(image.Rect(1, 0, 2, 1)).(*image.RGBA)
+	stretched := make([]byte, 8)
+	rgbaToBGRAStretched(sub, 2, 1, stretched, false)
+	wantSub := []byte{30, 20, 10, 255, 30, 20, 10, 255}
+	for i := range wantSub {
+		if stretched[i] != wantSub[i] {
+			t.Fatalf("stretched byte %d: got %d, want %d", i, stretched[i], wantSub[i])
+		}
+	}
+}
+
+func colorRGBA(r, g, b, a uint8) color.RGBA {
+	return color.RGBA{R: r, G: g, B: b, A: a}
 }

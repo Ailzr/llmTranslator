@@ -7,15 +7,19 @@ import (
 	"llmTranslator/logHelper"
 	"llmTranslator/utils"
 	"math"
-	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver/desktop"
 )
+
+type captureRequest struct {
+	img          *image.RGBA
+	targetBounds image.Rectangle
+	confirm      bool
+	onSelect     func(img *image.RGBA, localSel, screenSel image.Rectangle)
+	onCancel     func()
+}
 
 func scaleLogicalToImageRect(logicalSel image.Rectangle, overlaySize fyne.Size, imgBounds image.Rectangle) image.Rectangle {
 	if overlaySize.Width <= 0 || overlaySize.Height <= 0 || imgBounds.Empty() {
@@ -44,6 +48,92 @@ func mapSelectionToScreen(logicalSel image.Rectangle, overlaySize fyne.Size, dis
 	return localSel, screenSel
 }
 
+// normalizeSelectionRect 将拖拽起止点规范化并钳制到 [0, maxW] x [0, maxH] 矩形内。
+func normalizeSelectionRect(startX, startY, currX, currY, maxW, maxH int) image.Rectangle {
+	clamp := func(v, limit int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > limit {
+			return limit
+		}
+		return v
+	}
+	x1 := clamp(startX, maxW)
+	x2 := clamp(currX, maxW)
+	y1 := clamp(startY, maxH)
+	y2 := clamp(currY, maxH)
+	return image.Rect(min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+}
+
+// rgbaToBGRA 将 *image.RGBA 转换为自顶向下 32 位 BGRA DIB 字节序（alpha 固定为 255）。
+// dim 为 true 时将 RGB 减半，用于无外部 DLL 依赖的框选暗色遮罩。
+func rgbaToBGRA(src *image.RGBA, dst []byte, dim bool) {
+	if src == nil {
+		return
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	need := w * h * 4
+	if w <= 0 || h <= 0 || len(dst) < need {
+		return
+	}
+	for y := 0; y < h; y++ {
+		srcRow := (b.Min.Y+y-src.Rect.Min.Y)*src.Stride + (b.Min.X-src.Rect.Min.X)*4
+		dstRow := y * w * 4
+		for x := 0; x < w; x++ {
+			si := srcRow + x*4
+			di := dstRow + x*4
+			r := src.Pix[si]
+			g := src.Pix[si+1]
+			bl := src.Pix[si+2]
+			if dim {
+				r >>= 1
+				g >>= 1
+				bl >>= 1
+			}
+			dst[di] = bl
+			dst[di+1] = g
+			dst[di+2] = r
+			dst[di+3] = 255
+		}
+	}
+}
+
+// rgbaToBGRAStretched 在截图尺寸与目标窗口尺寸不一致时使用最近邻缩放到 BGRA 目标缓冲。
+func rgbaToBGRAStretched(src *image.RGBA, dstW, dstH int, dst []byte, dim bool) {
+	if src == nil || dstW <= 0 || dstH <= 0 || len(dst) < dstW*dstH*4 {
+		return
+	}
+	b := src.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return
+	}
+	for y := 0; y < dstH; y++ {
+		sy := b.Min.Y + (y*srcH)/dstH
+		srcRow := (sy - src.Rect.Min.Y) * src.Stride
+		dstRow := y * dstW * 4
+		for x := 0; x < dstW; x++ {
+			sx := b.Min.X + (x*srcW)/dstW
+			si := srcRow + (sx-src.Rect.Min.X)*4
+			di := dstRow + x*4
+			r := src.Pix[si]
+			g := src.Pix[si+1]
+			bl := src.Pix[si+2]
+			if dim {
+				r >>= 1
+				g >>= 1
+				bl >>= 1
+			}
+			dst[di] = bl
+			dst[di+1] = g
+			dst[di+2] = r
+			dst[di+3] = 255
+		}
+	}
+}
+
 func (mw *MainWindow) restoreMainWindowIfNeeded() {
 	if !mw.isTray && mw.Window != nil {
 		mw.Window.Show()
@@ -57,9 +147,23 @@ func (mw *MainWindow) closeCaptureWindow() {
 	}
 }
 
-func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *image.RGBA, localSel, screenSel image.Rectangle)) {
+func (mw *MainWindow) cancelActiveCapture() {
+	mw.captureMu.Lock()
+	fn := mw.cancelCaptureFn
+	mw.cancelCaptureFn = nil
+	mw.captureMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (mw *MainWindow) CaptureSelectArea(restoreMain, confirm bool, onSelect func(img *image.RGBA, localSel, screenSel image.Rectangle)) {
+	// 若已有框选窗口打开，先取消旧窗口避免重复叠加。
+	mw.cancelActiveCapture()
+
 	// 立即锁定触发瞬间鼠标光标所在的显示器，避免隐藏窗口/短暂等待期间鼠标移动切屏。
 	targetBounds, boundsErr := utils.DisplayBoundsAtCursor()
+	logHelper.WriteInfo("触发框选: targetBounds=%v boundsErr=%v restoreMain=%v confirm=%v", targetBounds, boundsErr, restoreMain, confirm)
 
 	fyne.DoAndWait(func() {
 		mw.closeCaptureWindow()
@@ -74,7 +178,14 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 		mw.Overlay.Hide()
 	}
 
+	restore := func() {
+		if restoreMain {
+			fyne.Do(mw.restoreMainWindowIfNeeded)
+		}
+	}
+
 	go func() {
+		defer logHelper.RecoverPanic("capture-prepare")
 		time.Sleep(250 * time.Millisecond)
 
 		var (
@@ -87,7 +198,7 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 			img, targetBounds, err = utils.CaptureDisplayAtCursor()
 		}
 		if err != nil {
-			logHelper.Error("全屏截图失败: %v", err)
+			logHelper.Error("全屏截图失败 (bounds=%v): %v", targetBounds, err)
 			fyne.Do(func() {
 				if restoreMain {
 					mw.restoreMainWindowIfNeeded()
@@ -98,63 +209,23 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 			})
 			return
 		}
+		logHelper.WriteInfo("全屏截图完成: bounds=%v image=%v", targetBounds, img.Bounds())
 
-		result := make(chan selectionResult, 1)
-		cancel := make(chan struct{})
-		var cancelOnce sync.Once
-		cancelCapture := func() {
-			cancelOnce.Do(func() {
-				close(cancel)
-				fyne.Do(func() {
-					mw.closeCaptureWindow()
-					if restoreMain {
-						mw.restoreMainWindowIfNeeded()
-					}
-				})
-			})
-		}
-
-		bg := canvas.NewImageFromImage(img)
-		bg.FillMode = canvas.ImageFillStretch
-		overlayWidget := newSelectOverlay(result, cancelCapture)
-
-		fyne.Do(func() {
-			mw.CaptureWindow = newCaptureWindow(mw.App)
-			mw.CaptureWindow.SetCloseIntercept(cancelCapture)
-			mw.CaptureWindow.SetContent(container.NewStack(bg, overlayWidget))
-			if dc, ok := mw.CaptureWindow.Canvas().(desktop.Canvas); ok {
-				dc.SetOnKeyDown(func(e *fyne.KeyEvent) {
-					if e.Name == fyne.KeyEscape {
-						cancelCapture()
-					}
-				})
-			}
-			mw.CaptureWindow.Show()
-			positionCaptureWindow(mw.CaptureWindow, targetBounds)
+		mw.startCaptureSelector(captureRequest{
+			img:          img,
+			targetBounds: targetBounds,
+			confirm:      confirm,
+			onSelect:     onSelect,
+			onCancel:     restore,
 		})
-
-		go func() {
-			select {
-			case res := <-result:
-				localSel, screenSel := mapSelectionToScreen(res.rect, res.overlaySize, targetBounds)
-				if localSel.Empty() || screenSel.Empty() {
-					cancelCapture()
-					return
-				}
-				onSelect(img, localSel, screenSel)
-			case <-cancel:
-			}
-		}()
 	}()
 }
 
 func (mw *MainWindow) CaptureToClipboard() {
-	mw.CaptureSelectArea(false, func(img *image.RGBA, localSel, _ image.Rectangle) {
-		fyne.Do(func() {
-			mw.closeCaptureWindow()
-		})
+	mw.CaptureSelectArea(false, false, func(img *image.RGBA, localSel, _ image.Rectangle) {
 		subImg := img.SubImage(localSel)
 		go func() {
+			defer logHelper.RecoverPanic("capture-clipboard")
 			if err := utils.ImageToClipboard(subImg); err != nil {
 				logHelper.Error("截图复制到剪贴板失败: %v", err)
 			}
@@ -163,29 +234,17 @@ func (mw *MainWindow) CaptureToClipboard() {
 }
 
 func (mw *MainWindow) CaptureAndSaveSelection() {
-	mw.CaptureSelectArea(true, func(_ *image.RGBA, _, screenSel image.Rectangle) {
+	mw.CaptureSelectArea(true, true, func(_ *image.RGBA, _, screenSel image.Rectangle) {
+		configs.Setting.Capture.StartX = screenSel.Min.X
+		configs.Setting.Capture.StartY = screenSel.Min.Y
+		configs.Setting.Capture.EndX = screenSel.Max.X
+		configs.Setting.Capture.EndY = screenSel.Max.Y
+		configs.WriteSettingToFile()
+		logHelper.WriteInfo("已保存固定选区: %v", screenSel)
 		fyne.Do(func() {
-			if mw.CaptureWindow == nil {
-				mw.restoreMainWindowIfNeeded()
-				return
-			}
-			dialog.ShowConfirm("确认选区",
-				fmt.Sprintf("是否使用坐标 %v ？", screenSel),
-				func(ok bool) {
-					mw.closeCaptureWindow()
-					if ok {
-						configs.Setting.Capture.StartX = screenSel.Min.X
-						configs.Setting.Capture.StartY = screenSel.Min.Y
-						configs.Setting.Capture.EndX = screenSel.Max.X
-						configs.Setting.Capture.EndY = screenSel.Max.Y
-						configs.WriteSettingToFile()
-						mw.ResizeShowWindow()
-						mw.notifyStateChanged()
-					}
-					mw.restoreMainWindowIfNeeded()
-				},
-				mw.CaptureWindow,
-			)
+			mw.ResizeShowWindow()
+			mw.restoreMainWindowIfNeeded()
 		})
+		mw.notifyStateChanged()
 	})
 }

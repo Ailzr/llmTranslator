@@ -41,6 +41,10 @@ type MainWindow struct {
 	autoWatchActive      atomic.Bool
 	translatorWinVisible atomic.Bool
 	onStateChanged       func()
+
+	captureMu       sync.Mutex
+	cancelCaptureFn func()
+	captureSeq      uint64
 }
 
 var mw = &MainWindow{}
@@ -78,6 +82,7 @@ func Init() {
 	go listenForActivateSignal(mw)
 
 	mw.App.Lifecycle().SetOnStopped(func() {
+		mw.cancelActiveCapture()
 		mw.stopAutoWatch()
 		mw.cancelActiveTranslation()
 		UnregisterAllHotKey()

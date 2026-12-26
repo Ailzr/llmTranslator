@@ -66,7 +66,7 @@ func CaptureDisplayBounds(bounds image.Rectangle) (*image.RGBA, error) {
 	if bounds.Empty() {
 		return nil, errors.New("显示器边界无效")
 	}
-	return screenshot.CaptureRect(bounds)
+	return captureRectPlatform(bounds)
 }
 
 // CaptureDisplayAtCursor 截取当前鼠标光标所在显示器，同时返回图像与该显示器在虚拟桌面中的真实物理边界。
@@ -103,11 +103,22 @@ func CaptureImg(minPt, maxPt image.Point) (*image.RGBA, error) {
 		return nil, fmt.Errorf("截屏区域越界: 选区%v 不在屏幕范围%v内", rect, bounds)
 	}
 
-	img, err := screenshot.CaptureRect(rect)
-	if err != nil {
-		return nil, err
+	return captureRectPlatform(rect)
+}
+
+// bgraToOpaqueRGBA 将 32 位自顶向下 BGRA DIB 字节流转换为不透明 RGBA 像素切片。
+func bgraToOpaqueRGBA(src, dst []byte) {
+	n := len(src)
+	if len(dst) < n {
+		n = len(dst)
 	}
-	return img, nil
+	n -= n % 4
+	for i := 0; i < n; i += 4 {
+		dst[i] = src[i+2]
+		dst[i+1] = src[i+1]
+		dst[i+2] = src[i]
+		dst[i+3] = 255
+	}
 }
 
 // ToRGBA 安全地将任意 image.Image 转为 *image.RGBA，避免类型断言 panic。

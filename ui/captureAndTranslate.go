@@ -3,16 +3,10 @@ package ui
 import (
 	"image"
 	"llmTranslator/utils"
-
-	"fyne.io/fyne/v2"
 )
 
 func (mw *MainWindow) CaptureAndTranslate() {
-	mw.CaptureSelectArea(false, func(screen *image.RGBA, localSel, screenSel image.Rectangle) {
-		fyne.Do(func() {
-			mw.closeCaptureWindow()
-		})
-
+	mw.CaptureSelectArea(false, false, func(screen *image.RGBA, localSel, screenSel image.Rectangle) {
 		if localSel.Empty() || screenSel.Empty() {
 			return
 		}

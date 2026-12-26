@@ -205,6 +205,18 @@ func newPlatformOverlay() (Window, error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		defer close(ov.done)
+		sentReady := false
+		sendReady := func(err error) {
+			if !sentReady {
+				sentReady = true
+				ready <- err
+			}
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				sendReady(errors.New("overlay 线程异常退出"))
+			}
+		}()
 
 		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4，确保跨屏混合 DPI 下物理像素一一对应。
 		if procSetThreadDpiAwarenessCtx.Find() == nil {
@@ -213,17 +225,17 @@ func newPlatformOverlay() (Window, error) {
 
 		className, err := windows.UTF16PtrFromString("llmTranslatorOverlayClass")
 		if err != nil {
-			ready <- err
+			sendReady(err)
 			return
 		}
 		title, err := windows.UTF16PtrFromString("llmTranslatorOverlay")
 		if err != nil {
-			ready <- err
+			sendReady(err)
 			return
 		}
 		hInst, _, _ := procGetModuleHandleW.Call(0)
 		if err := ensureOverlayClass(hInst, className); err != nil {
-			ready <- err
+			sendReady(err)
 			return
 		}
 
@@ -237,7 +249,7 @@ func newPlatformOverlay() (Window, error) {
 			0, 0, hInst, 0,
 		)
 		if hwnd == 0 {
-			ready <- callErr
+			sendReady(callErr)
 			return
 		}
 
@@ -249,7 +261,7 @@ func newPlatformOverlay() (Window, error) {
 			ov.excluded.Store(true)
 		}
 
-		ready <- nil
+		sendReady(nil)
 
 		var msg winMsg
 		for {

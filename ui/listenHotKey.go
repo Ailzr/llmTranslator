@@ -40,8 +40,12 @@ func registerHotKey(name, combo string, target **hotkey.Hotkey, onPress func()) 
 	}
 	*target = hk
 	go func() {
+		defer logHelper.RecoverPanic("hotkey-loop:" + name)
 		for range hk.Keydown() {
-			onPress()
+			func() {
+				defer logHelper.RecoverPanic("hotkey:" + name)
+				onPress()
+			}()
 		}
 	}()
 }
