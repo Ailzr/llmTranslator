@@ -203,6 +203,9 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 		configs.Setting.Capture.EndY = hr.Max.Y
 	}
 	configs.WriteSettingToFile()
+	if mw.Overlay != nil {
+		mw.Overlay.SetAnchorWindow(win.Handle)
+	}
 	logHelper.WriteInfo("已绑定窗口源: hwnd=%d proc=%q title=%q class=%q rect=%v", win.Handle, win.Process, win.Title, win.Class, hr)
 	fyne.Do(mw.ResizeShowWindow)
 	mw.notifyStateChanged()
@@ -211,6 +214,9 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 // ClearCaptureTarget 清除当前绑定的窗口或固定选区。
 func (mw *MainWindow) ClearCaptureTarget() {
 	mw.boundHWND.Store(0)
+	if mw.Overlay != nil {
+		mw.Overlay.SetAnchorWindow(0)
+	}
 	configs.Setting.Capture = configs.Capture{Mode: configs.CaptureModeRegion}
 	configs.WriteSettingToFile()
 	mw.notifyStateChanged()
@@ -320,6 +326,9 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 	mw.PickCaptureTarget(true, func(res capturePickResult) {
 		if res.IsWindow {
 			mw.boundHWND.Store(res.Window.Handle)
+			if mw.Overlay != nil {
+				mw.Overlay.SetAnchorWindow(res.Window.Handle)
+			}
 			configs.Setting.Capture.Mode = configs.CaptureModeWindow
 			configs.Setting.Capture.WindowTitle = res.Window.Title
 			configs.Setting.Capture.WindowClass = res.Window.Class
@@ -343,6 +352,9 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			})
 		} else {
 			mw.boundHWND.Store(0)
+			if mw.Overlay != nil {
+				mw.Overlay.SetAnchorWindow(0)
+			}
 			configs.Setting.Capture.Mode = configs.CaptureModeRegion
 			configs.Setting.Capture.WindowTitle = ""
 			configs.Setting.Capture.WindowClass = ""

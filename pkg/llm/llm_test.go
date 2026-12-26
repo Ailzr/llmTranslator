@@ -323,3 +323,40 @@ func TestBuildMessagesCapsHistory(t *testing.T) {
 		t.Fatalf("expected history budget to cap user prompt, got %d runes", len([]rune(usr)))
 	}
 }
+
+func TestStreamingBlockParser(t *testing.T) {
+	p := NewStreamingBlockParser(1000, 1000)
+	chunks := []string{
+		"```json\n{\"blo",
+		"cks\":[{\"box\":[700,100,",
+		"850,350],\"text\":\"第一\\\"句{嵌套}\"}",
+		",{\"bbox\":[0.2,0.3,0.4,0.5],\"zh\":\"第二句\"}",
+		",{\"box\":[10,10,50,50],\"text\":\"被截断未闭",
+	}
+	var got []RegionBlock
+	for idx, ch := range chunks {
+		emitted := p.Push(ch)
+		got = append(got, emitted...)
+		if idx == 2 && len(got) != 1 {
+			t.Fatalf("expected first bubble emitted immediately on chunk 2, got %d (%+v)", len(got), got)
+		}
+		if idx == 3 && len(got) != 2 {
+			t.Fatalf("expected second bubble emitted immediately on chunk 3, got %d (%+v)", len(got), got)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 complete blocks, got %d (%+v)", len(got), got)
+	}
+	if got[0].Box != [4]int{700, 100, 850, 350} || got[0].Text != `第一"句{嵌套}` {
+		t.Fatalf("unexpected block 0: %+v", got[0])
+	}
+	if got[1].Box != [4]int{200, 300, 400, 500} || got[1].Text != "第二句" {
+		t.Fatalf("unexpected block 1: %+v", got[1])
+	}
+
+	// Plain text with brackets should emit nothing.
+	plain := NewStreamingBlockParser(800, 600)
+	if res := plain.Push("这是一段普通译文 [备注] {无关}"); len(res) != 0 {
+		t.Fatalf("expected plain text to emit 0 blocks, got %+v", res)
+	}
+}

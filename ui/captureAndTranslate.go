@@ -16,7 +16,11 @@ func (mw *MainWindow) CaptureAndTranslate() {
 			if img == nil || rect.Empty() {
 				return
 			}
-			mw.TranslateRect(rect, img)
+			var anchor uintptr
+			if res.IsWindow {
+				anchor = res.Window.Handle
+			}
+			mw.translateRectWithAnchor(rect, img, anchor)
 		}()
 	})
 }

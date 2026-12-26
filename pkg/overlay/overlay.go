@@ -7,6 +7,7 @@ import "image"
 type Window interface {
 	Show(bounds image.Rectangle, img *image.RGBA) error
 	Hide()
+	SetAnchorWindow(hwnd uintptr)
 	IsVisible() bool
 	IsExcludedFromCapture() bool
 	Close()

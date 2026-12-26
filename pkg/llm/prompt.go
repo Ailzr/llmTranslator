@@ -29,7 +29,7 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 				"1. box 为整数数组 [left, top, right, bottom]，严格使用 0 到 1000 的归一化坐标（x 为横向位置×1000，y 为纵向位置×1000，切勿颠倒）。\n"+
 				"2. 紧贴原气泡内侧或文字自身边界，绝不要向外扩大到画面、人物或相邻气泡。\n"+
 				"3. 保持人名、术语和语气前后一致，保留数字，译文尽量凝练以贴合原气泡大小。\n"+
-				"4. 忽略无意义的纯装饰噪点、水印或极小按钮图标；若画面中没有任何可读文字，返回 {\"blocks\":[]}。",
+				"4. 按自然阅读顺序（漫画优先从右到左、从上到下）逐个输出气泡，忽略无意义的纯装饰噪点、水印或极小按钮图标；若画面中没有任何可读文字，返回 {\"blocks\":[]}。",
 			srcHint, targetName,
 		))
 	case ModeImageSubtitle:

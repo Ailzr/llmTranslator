@@ -222,11 +222,18 @@ func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor colo
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	opts = normalizeRenderOpts(opts)
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	if strings.TrimSpace(label) == "" {
-		return dst
+	r.DrawStatusPillOn(dst, label, dotColor, opts)
+	return dst
+}
+
+// DrawStatusPillOn 在已有透明或已渲染译文块的画布顶部居中叠加状态提示胶囊。
+func (r *Renderer) DrawStatusPillOn(dst *image.RGBA, label string, dotColor color.NRGBA, opts RenderOptions) {
+	if dst == nil || dst.Bounds().Empty() || strings.TrimSpace(label) == "" {
+		return
 	}
+	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
+	opts = normalizeRenderOpts(opts)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -244,7 +251,7 @@ func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor colo
 	pillW := min(w-12, tw+padX*2+dotSize+dotGap)
 	pillH := min(h-12, max(dotSize+padY*2, ascent+descent+padY*2))
 	if pillW < 28 || pillH < 20 {
-		return dst
+		return
 	}
 
 	margin := 8
@@ -268,7 +275,6 @@ func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor colo
 	textRect := image.Rect(dotX+dotSize+dotGap, y1, x2-padX, y2)
 	textCol := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
 	drawSingleLineCentered(dst, textRect, face, label, textCol)
-	return dst
 }
 
 // RenderSubtitleHUD 在对话框区域绘制圆角半透明深色字幕卡，适合游戏对话框/字幕流式覆盖。

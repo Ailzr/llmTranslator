@@ -221,10 +221,11 @@ func (mw *MainWindow) appendHistory(orig, translation string) {
 	mw.notifyStateChanged()
 }
 
-func (mw *MainWindow) storeLastOverlay(bounds image.Rectangle, img *image.RGBA) {
+func (mw *MainWindow) storeLastOverlay(bounds image.Rectangle, img *image.RGBA, anchor uintptr) {
 	mw.stateMu.Lock()
 	mw.lastOverlayBounds = bounds
 	mw.lastOverlayImg = img
+	mw.lastOverlayAnchor = anchor
 	mw.stateMu.Unlock()
 }
 
@@ -362,23 +363,34 @@ func (mw *MainWindow) TranslateFixedRegion() {
 		img, err = mw.captureFixedImage(hwnd, cb, targetRect, isWindow, true)
 		if err != nil {
 			logHelper.Error("捕捉画面失败: %v", err)
+			if mw.Overlay != nil && isWindow {
+				mw.Overlay.SetAnchorWindow(hwnd)
+			}
 			mw.showStatusOnTarget(targetRect, mw.useNativeOverlay(), fmt.Sprintf("截图失败: %v", err))
 			return
 		}
-		mw.translateRectInternal(targetRect, img, false)
+		var anchor uintptr
+		if isWindow {
+			anchor = hwnd
+		}
+		mw.translateRectInternal(targetRect, img, false, anchor)
 	}()
 }
 
 // TranslateRect 异步翻译指定屏幕区域（preCaptured 为空时自动在内存中截取）。
 func (mw *MainWindow) TranslateRect(rect image.Rectangle, preCaptured *image.RGBA) {
+	mw.translateRectWithAnchor(rect, preCaptured, 0)
+}
+
+func (mw *MainWindow) translateRectWithAnchor(rect image.Rectangle, preCaptured *image.RGBA, anchorHWND uintptr) {
 	go func() {
 		defer logHelper.RecoverPanic("translate-rect")
-		mw.translateRectInternal(rect, preCaptured, false)
+		mw.translateRectInternal(rect, preCaptured, false, anchorHWND)
 	}()
 }
 
 // translateRectInternal 执行一次翻译请求，返回 true 表示该帧已完成翻译（未取消、未报错）。
-func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *image.RGBA, fromAutoWatch bool) bool {
+func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *image.RGBA, fromAutoWatch bool, anchorHWND uintptr) bool {
 	if rect.Empty() {
 		return false
 	}
@@ -386,6 +398,9 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	defer mw.finishTranslation(seq)
 
 	useOverlay := mw.useNativeOverlay()
+	if useOverlay {
+		mw.Overlay.SetAnchorWindow(anchorHWND)
+	}
 	mode := configs.Setting.AppSetting.DisplayMode
 
 	img := preCaptured
@@ -470,9 +485,27 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	history := mw.snapshotHistory()
 	opts := mw.renderOptions()
 
-	// 模式一：画面原位替换（漫画气泡 / 游戏多区域）
+	// 模式一：画面原位替换（单次整图 SSE 流式解析，每闭合一个气泡立刻上屏）
 	if useOverlay && mode == configs.DisplayModeOverlayReplace {
-		blocks, rawFallback, err := llm.TranslateImageRegions(ctx, imgBytes, mime, imgW, imgH, history)
+		var streamedBlocks []llm.RegionBlock
+		onBlock := func(blk llm.RegionBlock) {
+			if !mw.isCurrentSeq(seq) || errors.Is(ctx.Err(), context.Canceled) {
+				return
+			}
+			haltLoading()
+			mapped := remapRegionBoxes([]llm.RegionBlock{blk}, contentRect, fullBounds)[0]
+			streamedBlocks = append(streamedBlocks, mapped)
+			partial := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, streamedBlocks, opts)
+			if partial != nil {
+				mw.Renderer.DrawStatusPillOn(partial, fmt.Sprintf("翻译中... 已出 %d 处", len(streamedBlocks)), statusDotBlue, opts)
+				if err := mw.Overlay.Show(rect, partial); err != nil {
+					logHelper.Warn("流式刷新覆盖层失败: %v", err)
+				}
+				mw.storeLastOverlay(rect, partial, anchorHWND)
+			}
+		}
+
+		blocks, rawFallback, err := llm.TranslateImageRegions(ctx, imgBytes, mime, imgW, imgH, history, onBlock)
 		haltLoading()
 		if !mw.isCurrentSeq(seq) || errors.Is(err, context.Canceled) {
 			return false
@@ -488,7 +521,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				if err := mw.Overlay.Show(rect, overlayImg); err != nil {
 					logHelper.Error("刷新覆盖层失败: %v", err)
 				}
-				mw.storeLastOverlay(rect, overlayImg)
+				mw.storeLastOverlay(rect, overlayImg, anchorHWND)
 			}
 			var joined strings.Builder
 			var origJoined strings.Builder
@@ -513,7 +546,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			hud := mw.Renderer.RenderSubtitleHUD(rect.Dx(), rect.Dy(), img, rawFallback, opts)
 			if hud != nil {
 				_ = mw.Overlay.Show(rect, hud)
-				mw.storeLastOverlay(rect, hud)
+				mw.storeLastOverlay(rect, hud, anchorHWND)
 			}
 			mw.appendHistory("", rawFallback)
 			return true
@@ -545,7 +578,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			hud := mw.Renderer.RenderSubtitleHUD(rect.Dx(), rect.Dy(), img, text, opts)
 			if hud != nil {
 				_ = mw.Overlay.Show(rect, hud)
-				mw.storeLastOverlay(rect, hud)
+				mw.storeLastOverlay(rect, hud, anchorHWND)
 			}
 			return
 		}
@@ -598,8 +631,10 @@ func (mw *MainWindow) ToggleOverlay() {
 		mw.stateMu.Lock()
 		bounds := mw.lastOverlayBounds
 		img := mw.lastOverlayImg
+		anchor := mw.lastOverlayAnchor
 		mw.stateMu.Unlock()
 		if img != nil && !bounds.Empty() {
+			mw.Overlay.SetAnchorWindow(anchor)
 			_ = mw.Overlay.Show(bounds, img)
 		}
 		return
@@ -852,6 +887,11 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 						mw.cancelActiveTranslation()
 					}
 					if useOverlay {
+						var anchor uintptr
+						if isWindow {
+							anchor = hwnd
+						}
+						mw.Overlay.SetAnchorWindow(anchor)
 						label := "等待画面稳定..."
 						if cancels >= 3 {
 							label = "画面持续变动，已降频等待稳定..."
@@ -891,9 +931,13 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			translatedCurrent = true
 			rectCopy := targetRect
 			sigCopy := sig
+			var anchorCopy uintptr
+			if isWindow {
+				anchorCopy = hwnd
+			}
 			go func() {
 				defer logHelper.RecoverPanic("auto-watch-translate")
-				completed := mw.translateRectInternal(rectCopy, img, true)
+				completed := mw.translateRectInternal(rectCopy, img, true, anchorCopy)
 				sigMu.Lock()
 				if hasInFlight && inFlightSig == sigCopy {
 					hasInFlight = false

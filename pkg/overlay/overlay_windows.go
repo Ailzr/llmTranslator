@@ -23,7 +23,11 @@ const (
 	wsExNoActivate   = 0x08000000
 	swHide           = 0
 	swShowNoActivate = 4
+	hwndTop          = uintptr(0)
 	hwndTopmost      = ^uintptr(0) // (HWND)-1
+	hwndNotopmost    = ^uintptr(1) // (HWND)-2
+	gwlpExStyle      = ^uintptr(19)
+	gwHwndPrev       = 3
 	swpNoSize        = 0x0001
 	swpNoMove        = 0x0002
 	swpNoActivate    = 0x0010
@@ -35,10 +39,21 @@ const (
 	biRGB            = 0
 	wdaExcludeCapt   = 0x00000011
 
-	wmDestroy   = 0x0002
-	wmAppRender = 0x8001
-	wmAppHide   = 0x8002
-	wmAppClose  = 0x8003
+	wmDestroy       = 0x0002
+	wmTimer         = 0x0113
+	wmAppRender     = 0x8001
+	wmAppHide       = 0x8002
+	wmAppClose      = 0x8003
+	wmAppSyncZOrder = 0x8004
+
+	timerIDZOrder = 1
+	timerZOrderMs = 250
+
+	eventSystemForeground    = 0x0003
+	eventSystemMoveSizeEnd   = 0x000B
+	eventSystemMinimizeStart = 0x0016
+	eventSystemMinimizeEnd   = 0x0017
+	winEventOutOfContext     = 0x0000
 )
 
 var (
@@ -52,6 +67,15 @@ var (
 	procDestroyWindow            = user32.NewProc("DestroyWindow")
 	procShowWindow               = user32.NewProc("ShowWindow")
 	procSetWindowPos             = user32.NewProc("SetWindowPos")
+	procGetWindow                = user32.NewProc("GetWindow")
+	procGetWindowLongPtrW        = user32.NewProc("GetWindowLongPtrW")
+	procIsWindow                 = user32.NewProc("IsWindow")
+	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
+	procIsIconic                 = user32.NewProc("IsIconic")
+	procSetTimer                 = user32.NewProc("SetTimer")
+	procKillTimer                = user32.NewProc("KillTimer")
+	procSetWinEventHook          = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent           = user32.NewProc("UnhookWinEvent")
 	procUpdateLayeredWindow      = user32.NewProc("UpdateLayeredWindow")
 	procSetWindowDisplayAffinity = user32.NewProc("SetWindowDisplayAffinity")
 	procGetDC                    = user32.NewProc("GetDC")
@@ -74,7 +98,9 @@ var (
 	overlayClassOnce sync.Once
 	overlayClassErr  error
 	overlayWndProc   uintptr
+	overlayWinEvProc uintptr
 	overlayRegistry  sync.Map // hwnd(uintptr) -> *winOverlay
+	winEventRegistry sync.Map // hook(uintptr) -> *winOverlay
 )
 
 type winPoint struct {
@@ -144,14 +170,37 @@ type overlayFrame struct {
 }
 
 type winOverlay struct {
-	hwnd     uintptr
-	visible  atomic.Bool
-	excluded atomic.Bool
-	closed   atomic.Bool
-	done     chan struct{}
+	hwnd          uintptr
+	anchorHWND    atomic.Uintptr
+	visible       atomic.Bool
+	excluded      atomic.Bool
+	closed        atomic.Bool
+	done          chan struct{}
+	eventHook     uintptr
+	timerActive   bool
+	syncingZOrder bool
 
 	mu      sync.Mutex
 	pending *overlayFrame
+}
+
+func sharedWinEventProc(hHook, event, hwnd, idObject, _, _, _ uintptr) uintptr {
+	if idObject != 0 {
+		return 0
+	}
+	switch event {
+	case eventSystemForeground, eventSystemMoveSizeEnd, eventSystemMinimizeStart, eventSystemMinimizeEnd:
+	default:
+		return 0
+	}
+	if v, ok := winEventRegistry.Load(hHook); ok {
+		ov := v.(*winOverlay)
+		if hwnd != ov.hwnd && ov.visible.Load() && ov.anchorHWND.Load() != 0 {
+			ov.applyZOrder(false)
+			ov.updateZOrderTimer()
+		}
+	}
+	return 0
 }
 
 func sharedWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
@@ -162,13 +211,34 @@ func sharedWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			ov.renderPending()
 			return 0
 		case wmAppHide:
+			ov.stopZOrderTimer()
 			procShowWindow.Call(hwnd, swHide)
 			ov.visible.Store(false)
 			return 0
+		case wmAppSyncZOrder:
+			if ov.visible.Load() {
+				ov.applyZOrder(false)
+			}
+			ov.updateZOrderTimer()
+			return 0
+		case wmTimer:
+			if wParam == timerIDZOrder {
+				if ov.visible.Load() && ov.anchorHWND.Load() != 0 {
+					ov.applyZOrder(false)
+				}
+				ov.updateZOrderTimer()
+				return 0
+			}
 		case wmAppClose:
 			procDestroyWindow.Call(hwnd)
 			return 0
 		case wmDestroy:
+			ov.stopZOrderTimer()
+			if ov.eventHook != 0 {
+				winEventRegistry.Delete(ov.eventHook)
+				procUnhookWinEvent.Call(ov.eventHook)
+				ov.eventHook = 0
+			}
 			overlayRegistry.Delete(hwnd)
 			procPostQuitMessage.Call(0)
 			return 0
@@ -181,6 +251,7 @@ func sharedWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 func ensureOverlayClass(hInst uintptr, className *uint16) error {
 	overlayClassOnce.Do(func() {
 		overlayWndProc = syscall.NewCallback(sharedWndProc)
+		overlayWinEvProc = syscall.NewCallback(sharedWinEventProc)
 		wc := winClassExW{
 			CbSize:        uint32(unsafe.Sizeof(winClassExW{})),
 			LpfnWndProc:   overlayWndProc,
@@ -239,7 +310,8 @@ func newPlatformOverlay() (Window, error) {
 			return
 		}
 
-		exStyle := uintptr(wsExLayered | wsExTransparent | wsExTopmost | wsExToolWindow | wsExNoActivate)
+		// 不在创建时固定 WS_EX_TOPMOST；改为由 applyZOrder 根据是否锚定窗口动态置顶或跟随目标窗口 Z 序。
+		exStyle := uintptr(wsExLayered | wsExTransparent | wsExToolWindow | wsExNoActivate)
 		hwnd, _, callErr := procCreateWindowExW.Call(
 			exStyle,
 			uintptr(unsafe.Pointer(className)),
@@ -255,6 +327,22 @@ func newPlatformOverlay() (Window, error) {
 
 		ov.hwnd = hwnd
 		overlayRegistry.Store(hwnd, ov)
+
+		if procSetWinEventHook.Find() == nil {
+			hook, _, _ := procSetWinEventHook.Call(
+				eventSystemForeground,
+				eventSystemMinimizeEnd,
+				0,
+				overlayWinEvProc,
+				0,
+				0,
+				winEventOutOfContext,
+			)
+			if hook != 0 {
+				ov.eventHook = hook
+				winEventRegistry.Store(hook, ov)
+			}
+		}
 
 		// Win10 2004+ 排除在截图与录屏之外，实现自动监测零闪烁、不污染 OCR/VLM 输入。
 		if r, _, _ := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapt); r != 0 {
@@ -278,6 +366,91 @@ func newPlatformOverlay() (Window, error) {
 		return nil, err
 	}
 	return ov, nil
+}
+
+func (ov *winOverlay) stopZOrderTimer() {
+	if ov.timerActive && ov.hwnd != 0 {
+		procKillTimer.Call(ov.hwnd, timerIDZOrder)
+		ov.timerActive = false
+	}
+}
+
+func (ov *winOverlay) updateZOrderTimer() {
+	want := ov.visible.Load() && ov.anchorHWND.Load() != 0 && ov.hwnd != 0
+	if want && !ov.timerActive {
+		procSetTimer.Call(ov.hwnd, timerIDZOrder, timerZOrderMs, 0)
+		ov.timerActive = true
+	} else if !want && ov.timerActive {
+		ov.stopZOrderTimer()
+	}
+}
+
+func winIsTopmost(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	exStyle, _, _ := procGetWindowLongPtrW.Call(hwnd, gwlpExStyle)
+	return (exStyle & wsExTopmost) != 0
+}
+
+func winGetPrev(hwnd uintptr) uintptr {
+	if hwnd == 0 {
+		return 0
+	}
+	prev, _, _ := procGetWindow.Call(hwnd, gwHwndPrev)
+	return prev
+}
+
+func winIsAnchorVisible(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	if r, _, _ := procIsWindow.Call(hwnd); r == 0 {
+		return false
+	}
+	if r, _, _ := procIsWindowVisible.Call(hwnd); r == 0 {
+		return false
+	}
+	if r, _, _ := procIsIconic.Call(hwnd); r != 0 {
+		return false
+	}
+	return true
+}
+
+func (ov *winOverlay) applyZOrder(showIfValid bool) {
+	if ov.hwnd == 0 || ov.syncingZOrder {
+		return
+	}
+	ov.syncingZOrder = true
+	defer func() { ov.syncingZOrder = false }()
+
+	anchor := ov.anchorHWND.Load()
+	if anchor != 0 && !winIsAnchorVisible(anchor) {
+		ov.stopZOrderTimer()
+		procShowWindow.Call(ov.hwnd, swHide)
+		ov.visible.Store(false)
+		return
+	}
+	if !ov.visible.Load() && !showIfValid {
+		return
+	}
+
+	insertAfter, needDemote, needMove := computeZOrderInsertAfter(ov.hwnd, anchor, winGetPrev, winIsTopmost)
+	if needDemote {
+		procSetWindowPos.Call(ov.hwnd, hwndNotopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	}
+	if needMove {
+		flags := uintptr(swpNoMove | swpNoSize | swpNoActivate)
+		if showIfValid {
+			flags |= swpShowWindow
+		}
+		procSetWindowPos.Call(ov.hwnd, insertAfter, 0, 0, 0, 0, flags)
+	} else if showIfValid && !ov.visible.Load() {
+		procShowWindow.Call(ov.hwnd, swShowNoActivate)
+	}
+	if showIfValid {
+		ov.visible.Store(true)
+	}
 }
 
 func (ov *winOverlay) renderPending() {
@@ -360,14 +533,8 @@ func (ov *winOverlay) renderPending() {
 		uintptr(unsafe.Pointer(&blend)),
 		ulwAlpha,
 	)
-	procShowWindow.Call(ov.hwnd, swShowNoActivate)
-	procSetWindowPos.Call(
-		ov.hwnd,
-		hwndTopmost,
-		0, 0, 0, 0,
-		swpNoMove|swpNoSize|swpNoActivate|swpShowWindow,
-	)
-	ov.visible.Store(true)
+	ov.applyZOrder(true)
+	ov.updateZOrderTimer()
 }
 
 func (ov *winOverlay) Show(bounds image.Rectangle, img *image.RGBA) error {
@@ -397,6 +564,16 @@ func (ov *winOverlay) Hide() {
 	ov.pending = nil
 	ov.mu.Unlock()
 	procPostMessageW.Call(ov.hwnd, wmAppHide, 0, 0)
+}
+
+func (ov *winOverlay) SetAnchorWindow(hwnd uintptr) {
+	if ov.anchorHWND.Swap(hwnd) == hwnd {
+		return
+	}
+	if ov.closed.Load() || ov.hwnd == 0 {
+		return
+	}
+	procPostMessageW.Call(ov.hwnd, wmAppSyncZOrder, 0, 0)
 }
 
 func (ov *winOverlay) IsVisible() bool {

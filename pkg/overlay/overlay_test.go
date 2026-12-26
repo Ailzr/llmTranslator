@@ -160,3 +160,62 @@ func TestRefineBubbleRect(t *testing.T) {
 		t.Fatalf("expected game rect to tighten to text, got %v", gRefined)
 	}
 }
+
+func TestComputeZOrderInsertAfter(t *testing.T) {
+	const (
+		ov      = uintptr(100)
+		browser = uintptr(200)
+		agy     = uintptr(300)
+		taskbar = uintptr(400)
+	)
+
+	makeChain := func(prev map[uintptr]uintptr, top map[uintptr]bool) (func(uintptr) uintptr, func(uintptr) bool) {
+		return func(h uintptr) uintptr { return prev[h] }, func(h uintptr) bool { return top[h] }
+	}
+
+	// 1. Region mode (anchor=0) stays topmost; skips move if already topmost with nothing above it.
+	getPrev, isTop := makeChain(map[uintptr]uintptr{ov: 0}, map[uintptr]bool{ov: false})
+	if ins, demote, move := computeZOrderInsertAfter(ov, 0, getPrev, isTop); !move || demote || ins != zorderTopmost {
+		t.Fatalf("expected promote to topmost, got ins=%v demote=%v move=%v", ins, demote, move)
+	}
+	getPrev, isTop = makeChain(map[uintptr]uintptr{ov: 0}, map[uintptr]bool{ov: true})
+	if _, _, move := computeZOrderInsertAfter(ov, 0, getPrev, isTop); move {
+		t.Fatalf("expected no move when already topmost")
+	}
+
+	// 2. Browser covered by agy (non-topmost): overlay demotes from topmost and slots behind agy / above browser.
+	getPrev, isTop = makeChain(
+		map[uintptr]uintptr{browser: agy, agy: taskbar, taskbar: 0},
+		map[uintptr]bool{ov: true, browser: false, agy: false, taskbar: true},
+	)
+	if ins, demote, move := computeZOrderInsertAfter(ov, browser, getPrev, isTop); !move || !demote || ins != agy {
+		t.Fatalf("expected demote and insert behind agy (%d), got ins=%v demote=%v move=%v", agy, ins, demote, move)
+	}
+
+	// 3. Overlay already directly above browser (behind agy): no redundant SetWindowPos.
+	getPrev, isTop = makeChain(
+		map[uintptr]uintptr{browser: ov, ov: agy, agy: taskbar},
+		map[uintptr]bool{ov: false, browser: false, agy: false, taskbar: true},
+	)
+	if _, _, move := computeZOrderInsertAfter(ov, browser, getPrev, isTop); move {
+		t.Fatalf("expected no move when overlay already sits directly above browser")
+	}
+
+	// 4. Browser focused (only topmost taskbar above it): insert at non-topmost HWND_TOP.
+	getPrev, isTop = makeChain(
+		map[uintptr]uintptr{browser: taskbar, taskbar: 0},
+		map[uintptr]bool{ov: false, browser: false, taskbar: true},
+	)
+	if ins, demote, move := computeZOrderInsertAfter(ov, browser, getPrev, isTop); !move || demote || ins != zorderTop {
+		t.Fatalf("expected non-topmost HWND_TOP, got ins=%v demote=%v move=%v", ins, demote, move)
+	}
+
+	// 5. Topmost borderless game with another topmost window above it: stay in topmost band right behind that window.
+	getPrev, isTop = makeChain(
+		map[uintptr]uintptr{browser: ov, ov: taskbar, taskbar: 0},
+		map[uintptr]bool{ov: false, browser: true, taskbar: true},
+	)
+	if ins, demote, move := computeZOrderInsertAfter(ov, browser, getPrev, isTop); !move || demote || ins != taskbar {
+		t.Fatalf("expected topmost insert behind taskbar (%d), got ins=%v demote=%v move=%v", taskbar, ins, demote, move)
+	}
+}

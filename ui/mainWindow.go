@@ -33,6 +33,7 @@ type MainWindow struct {
 	stateMu              sync.Mutex
 	lastOverlayBounds    image.Rectangle
 	lastOverlayImg       *image.RGBA
+	lastOverlayAnchor    uintptr
 	lastTranslationText  string
 	history              []llm.HistoryTurn
 	cancelTranslate      context.CancelFunc

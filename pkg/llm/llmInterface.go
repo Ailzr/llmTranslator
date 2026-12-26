@@ -127,7 +127,8 @@ func TranslateImageSubtitle(ctx context.Context, imgData []byte, mime string, hi
 }
 
 // TranslateImageRegions 请求 VLM 输出带坐标的译文块 JSON，用于漫画/游戏画面原位替换。
-func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, imgW, imgH int, history []HistoryTurn) ([]RegionBlock, string, error) {
+// 当提供 onBlock 回调时，启用单次请求 SSE 流式解析，每闭合一个气泡 JSON 即刻回调上屏。
+func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, imgW, imgH int, history []HistoryTurn, onBlock func(RegionBlock)) ([]RegionBlock, string, error) {
 	if len(imgData) == 0 {
 		return nil, "", fmt.Errorf("截图数据为空")
 	}
@@ -140,7 +141,23 @@ func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, img
 	req.ImageData = imgData
 	req.ImageMIME = mime
 	req.History = trimHistory(history, configs.Setting.LLM.ContextTurns)
-	req.Stream = false
+
+	var (
+		parser   *StreamingBlockParser
+		streamed []RegionBlock
+	)
+	if onBlock != nil {
+		parser = NewStreamingBlockParser(imgW, imgH)
+		req.Stream = true
+		req.OnDelta = func(delta string) {
+			for _, blk := range parser.Push(delta) {
+				streamed = append(streamed, blk)
+				onBlock(blk)
+			}
+		}
+	} else {
+		req.Stream = false
+	}
 
 	cctx, cancel := ensureContextTimeout(ctx)
 	defer cancel()
@@ -155,10 +172,14 @@ func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, img
 		return nil, "", err
 	}
 	blocks, structured := ParseRegionBlocks(raw, imgW, imgH)
-	if !structured {
-		return nil, strings.TrimSpace(raw), nil
+	if structured {
+		return blocks, raw, nil
 	}
-	return blocks, raw, nil
+	if len(streamed) > 0 {
+		logHelper.Warn("区域 JSON 尾段可能被截断，已保留流式解析出的 %d 个完整块", len(streamed))
+		return streamed, raw, nil
+	}
+	return nil, strings.TrimSpace(raw), nil
 }
 
 // TestProfile 测试指定配置的连通性。

@@ -28,24 +28,125 @@ func ParseRegionBlocks(raw string, imgW, imgH int) (blocks []RegionBlock, struct
 
 	out := make([]RegionBlock, 0, len(rawItems))
 	for _, item := range rawItems {
-		boxVals, hasBox := extractBox(item)
-		text := extractFirstString(item, "text", "translation", "translated", "zh", "content")
-		text = strings.TrimSpace(text)
-		if !hasBox || text == "" {
-			continue
+		if blk, ok := decodeRegionBlockMap(item, imgW, imgH); ok {
+			out = append(out, blk)
 		}
-		box, valid := normalizeBox(boxVals, imgW, imgH)
-		if !valid {
-			continue
-		}
-		orig := strings.TrimSpace(extractFirstString(item, "original", "source", "raw"))
-		out = append(out, RegionBlock{
-			Box:      box,
-			Text:     text,
-			Original: orig,
-		})
 	}
 	return out, true
+}
+
+func decodeRegionBlockMap(item map[string]any, imgW, imgH int) (RegionBlock, bool) {
+	boxVals, hasBox := extractBox(item)
+	text := strings.TrimSpace(extractFirstString(item, "text", "translation", "translated", "zh", "content"))
+	if !hasBox || text == "" {
+		return RegionBlock{}, false
+	}
+	box, valid := normalizeBox(boxVals, imgW, imgH)
+	if !valid {
+		return RegionBlock{}, false
+	}
+	orig := strings.TrimSpace(extractFirstString(item, "original", "source", "raw"))
+	return RegionBlock{
+		Box:      box,
+		Text:     text,
+		Original: orig,
+	}, true
+}
+
+// StreamingBlockParser 在单次 SSE 流式响应中增量提取已闭合的 RegionBlock JSON 对象，
+// 既保留整图单次请求的效率与全局上下文，又实现漫画气泡逐个实时上屏。
+type StreamingBlockParser struct {
+	imgW, imgH int
+	buf        string
+	scanPos    int
+	topDepth   int
+	inArray    bool
+	objStart   int
+	objDepth   int
+	inString   bool
+	escaped    bool
+}
+
+// NewStreamingBlockParser 创建一个用于增量解析区域块的流式解析器。
+func NewStreamingBlockParser(imgW, imgH int) *StreamingBlockParser {
+	return &StreamingBlockParser{
+		imgW:     imgW,
+		imgH:     imgH,
+		objStart: -1,
+	}
+}
+
+// Push 输入一个已经过滤过 <think> 的 SSE 文本分片，返回本分片中刚闭合的合法译文块。
+func (p *StreamingBlockParser) Push(chunk string) []RegionBlock {
+	if chunk == "" {
+		return nil
+	}
+	p.buf += chunk
+	var emitted []RegionBlock
+
+	for i := p.scanPos; i < len(p.buf); i++ {
+		b := p.buf[i]
+		if p.inString {
+			if p.escaped {
+				p.escaped = false
+			} else if b == '\\' {
+				p.escaped = true
+			} else if b == '"' {
+				p.inString = false
+			}
+			continue
+		}
+		if b == '"' {
+			p.inString = true
+			continue
+		}
+		if !p.inArray {
+			switch b {
+			case '{':
+				p.topDepth++
+			case '}':
+				if p.topDepth > 0 {
+					p.topDepth--
+				}
+			case '[':
+				if p.topDepth <= 1 {
+					p.inArray = true
+					p.objStart = -1
+					p.objDepth = 0
+				}
+			}
+			continue
+		}
+
+		if p.objDepth == 0 {
+			switch b {
+			case '{':
+				p.objStart = i
+				p.objDepth = 1
+			case ']':
+				p.inArray = false
+			}
+			continue
+		}
+
+		switch b {
+		case '{':
+			p.objDepth++
+		case '}':
+			p.objDepth--
+			if p.objDepth == 0 && p.objStart >= 0 {
+				var item map[string]any
+				if err := json.Unmarshal([]byte(p.buf[p.objStart:i+1]), &item); err == nil {
+					if blk, ok := decodeRegionBlockMap(item, p.imgW, p.imgH); ok {
+						emitted = append(emitted, blk)
+					}
+				}
+				p.objStart = -1
+			}
+		}
+	}
+	p.scanPos = len(p.buf)
+	return emitted
 }
 
 func stripCodeFence(s string) string {
