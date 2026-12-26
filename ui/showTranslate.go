@@ -279,6 +279,21 @@ func (mw *MainWindow) getFrameCache() *frameTranslationCache {
 	return mw.frameCache
 }
 
+func (mw *MainWindow) getGameLayouts() *gameLayoutTracker {
+	mw.stateMu.Lock()
+	defer mw.stateMu.Unlock()
+	if mw.gameLayouts == nil {
+		mw.gameLayouts = newGameLayoutTracker()
+	}
+	return mw.gameLayouts
+}
+
+func (mw *MainWindow) learnGameLayout(blocks []llm.RegionBlock, scene configs.SceneState) {
+	if mw.getGameLayouts().LearnFromBlocks(blocks, scene) {
+		mw.notifyStateChanged()
+	}
+}
+
 // ClearCache 清空画面译文 LRU 缓存。
 func (mw *MainWindow) ClearCache() {
 	mw.getFrameCache().Clear()
@@ -300,7 +315,7 @@ func (mw *MainWindow) setLastTranslationText(text string) {
 	mw.stateMu.Unlock()
 }
 
-func (mw *MainWindow) applyCachedFrame(rect image.Rectangle, img *image.RGBA, entry frameCacheEntry, useOverlay bool, anchorHWND uintptr) {
+func (mw *MainWindow) applyCachedFrame(rect image.Rectangle, img *image.RGBA, entry frameCacheEntry, useOverlay bool, anchorHWND uintptr, scene configs.SceneState) {
 	opts := mw.renderOptions()
 	if entry.IsEmpty {
 		if useOverlay {
@@ -337,6 +352,7 @@ func (mw *MainWindow) applyCachedFrame(rect image.Rectangle, img *image.RGBA, en
 			joined.WriteString(b.Text)
 		}
 		mw.setLastTranslationText(joined.String())
+		mw.learnGameLayout(entry.Blocks, scene)
 	}
 }
 
@@ -521,6 +537,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		return false
 	}
 
+	scene := configs.GetSceneState()
 	cacheKey := currentFrameCacheKey()
 	frameSig := utils.ComputeFrameSignature(img)
 	frameW, frameH := img.Bounds().Dx(), img.Bounds().Dy()
@@ -529,7 +546,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	if fromAutoWatch {
 		if cached, hit := mw.getFrameCache().Lookup(cacheKey, frameSig, frameW, frameH); hit {
 			logHelper.WriteInfo("命中画面翻译缓存: mode=%s blocks=%d empty=%v", cacheKey.DisplayMode, len(cached.Blocks), cached.IsEmpty)
-			mw.applyCachedFrame(rect, img, cached, useOverlay, anchorHWND)
+			mw.applyCachedFrame(rect, img, cached, useOverlay, anchorHWND, scene)
 			return true
 		}
 	}
@@ -577,7 +594,6 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		}
 	}()
 
-	scene := configs.GetSceneState()
 	fullBounds := img.Bounds()
 	contentRect := computeTranslationContentRect(img, scene)
 	sendImg := image.Image(img)
@@ -689,6 +705,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 						Original: origJoined.String(),
 					})
 					mw.appendHistory(origJoined.String(), joined.String())
+					mw.learnGameLayout(mappedBlocks, scene)
 					return true
 				}
 				if rawFallback != "" {
@@ -782,6 +799,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				Original: origJoined.String(),
 			})
 			mw.appendHistory(origJoined.String(), joined.String())
+			mw.learnGameLayout(blocks, scene)
 			return true
 		}
 		if rawFallback != "" {
@@ -1288,7 +1306,9 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				continue
 			}
 
-			scene := configs.GetSceneState()
+			baseScene := configs.GetSceneState()
+			layouts := mw.getGameLayouts()
+			scene := layouts.ApplyToSceneState(baseScene)
 			computeDiff := func(a, b [utils.FrameSigEdge * utils.FrameSigEdge]uint8) utils.FrameDiffMetrics {
 				return utils.ComputeWeightedFrameDiff(a, b, scene.HasFocusRect, scene.FocusRelX, scene.FocusRelY, scene.FocusRelW, scene.FocusRelH)
 			}
@@ -1301,8 +1321,51 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				continue
 			}
 
-			diffPrev := computeDiff(sig, prevSig)
+			oldPrevSig := prevSig
+			diffPrev := computeDiff(sig, oldPrevSig)
 			prevSig = sig
+
+			sigMu.Lock()
+			hasRef := hasLastTranslated
+			refSig := lastTranslatedSig
+			sigMu.Unlock()
+			var diffRef utils.FrameDiffMetrics
+			if hasRef {
+				diffRef = computeDiff(sig, refSig)
+			}
+			if layouts.ObserveFrameDiff(diffPrev, hasRef, diffRef, scene) {
+				// 检测到跨界面切换（如标题进正篇、弹出居中选项框）：临时解锁为全屏自适应探测并清理旧帧状态（不计入异常取消退避）。
+				scene = layouts.ApplyToSceneState(baseScene)
+				computeDiff = func(a, b [utils.FrameSigEdge * utils.FrameSigEdge]uint8) utils.FrameDiffMetrics {
+					return utils.ComputeWeightedFrameDiff(a, b, scene.HasFocusRect, scene.FocusRelX, scene.FocusRelY, scene.FocusRelW, scene.FocusRelH)
+				}
+				diffPrev = computeDiff(sig, oldPrevSig)
+				sigMu.Lock()
+				hadInFlight := hasInFlight
+				hasInFlight = false
+				hasLastTranslated = false
+				sigMu.Unlock()
+				if hadInFlight {
+					mw.cancelActiveTranslation()
+				}
+				translatedCurrent = false
+				softMovingTicks = 0
+				if isFrameStableForScene(diffPrev, scene) {
+					stableCount = 1
+				} else {
+					stableCount = 0
+				}
+				mw.notifyStateChanged()
+				if useOverlay {
+					var anchor uintptr
+					if isWindow {
+						anchor = hwnd
+					}
+					mw.Overlay.SetAnchorWindow(anchor)
+					mw.showStatusOnTargetColored(targetRect, true, "等待画面稳定...", statusDotAmber)
+				}
+				continue
+			}
 			effMAD := sceneEffectiveMAD(diffPrev, scene)
 			effRatio := sceneEffectiveChangedRatio(diffPrev, scene)
 			softTickLimit, softMaxMAD, softMaxCancels := sceneSoftMovingParams(scene)

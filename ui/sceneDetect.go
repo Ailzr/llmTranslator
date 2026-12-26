@@ -110,6 +110,11 @@ func (mw *MainWindow) triggerSceneDetectForBound(win utils.WindowInfo, force boo
 			rh = float64(res.FocusBox[3]-res.FocusBox[1]) / 1000.0
 		}
 		configs.SetDetectedScene(res.Scene, res.HasFocus, rx, ry, rw, rh)
+		if res.Scene == configs.SceneModeGame {
+			mw.getGameLayouts().SeedInitial(res.HasFocus, rx, ry, rw, rh)
+		} else {
+			mw.getGameLayouts().Reset()
+		}
 		configs.WriteSettingToFile()
 
 		msg := formatSceneDetectedMessage(res)
@@ -150,17 +155,36 @@ func formatSceneDetectedMessage(res llm.SceneResult) string {
 }
 
 func sceneModeSummary(state configs.SceneState, detecting bool) string {
+	return sceneModeSummaryWithLayout(state, detecting, gameLayoutState{})
+}
+
+func sceneModeSummaryWithLayout(state configs.SceneState, detecting bool, layout gameLayoutState) string {
 	if detecting {
 		return "识别中..."
 	}
 	describe := func(scene string) string {
 		switch scene {
 		case configs.SceneModeGame:
-			if state.HasFocusRect {
-				x1 := int(state.FocusRelX * 100)
-				y1 := int(state.FocusRelY * 100)
-				x2 := int((state.FocusRelX + state.FocusRelW) * 100)
-				y2 := int((state.FocusRelY + state.FocusRelH) * 100)
+			if layout.Probing {
+				return "游戏（全屏自适应中）"
+			}
+			effHasFocus := state.HasFocusRect
+			rx, ry, rw, rh := state.FocusRelX, state.FocusRelY, state.FocusRelW, state.FocusRelH
+			if layout.Active && layout.ActiveRect.valid() {
+				effHasFocus = true
+				rx, ry, rw, rh = layout.ActiveRect.X, layout.ActiveRect.Y, layout.ActiveRect.W, layout.ActiveRect.H
+			}
+			if effHasFocus {
+				x1 := int(rx * 100)
+				y1 := int(ry * 100)
+				x2 := int((rx + rw) * 100)
+				y2 := int((ry + rh) * 100)
+				if layout.Source == "learned" {
+					if layout.SlotCount > 1 {
+						return fmt.Sprintf("游戏（权重区 %d%%..%d%%, %d%%..%d%% · 自适应 %d 套布局）", x1, x2, y1, y2, layout.SlotCount)
+					}
+					return fmt.Sprintf("游戏（权重区 %d%%..%d%%, %d%%..%d%% · 自适应）", x1, x2, y1, y2)
+				}
 				return fmt.Sprintf("游戏（权重区 %d%%..%d%%, %d%%..%d%%）", x1, x2, y1, y2)
 			}
 			return "游戏（抗背景粒子干扰）"

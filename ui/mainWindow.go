@@ -38,6 +38,7 @@ type MainWindow struct {
 	lastTranslationText  string
 	history              []llm.HistoryTurn
 	frameCache           *frameTranslationCache
+	gameLayouts          *gameLayoutTracker
 	cancelTranslate      context.CancelFunc
 	translateSeq         uint64
 	autoWatchCancel      context.CancelFunc

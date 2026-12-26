@@ -184,6 +184,7 @@ func createHomeForm() *widget.Form {
 			return
 		}
 		configs.SetSceneMode(labelToSceneMode(label))
+		mw.getGameLayouts().Reset()
 		configs.WriteSettingToFile()
 		mw.notifyStateChanged()
 	})
@@ -228,7 +229,7 @@ func createHomeForm() *widget.Form {
 			"当前接口：%s\n显示模式：%s\n场景识别：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮 | 画面缓存：%d 页",
 			profileDesc,
 			displayModeLabel(configs.Setting.AppSetting.DisplayMode),
-			sceneModeSummary(sceneState, mw.sceneDetectActive.Load()),
+			sceneModeSummaryWithLayout(sceneState, mw.sceneDetectActive.Load(), mw.getGameLayouts().Snapshot()),
 			overlayDesc,
 			detDesc,
 			formatCaptureTargetSummary(),
