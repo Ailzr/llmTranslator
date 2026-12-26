@@ -70,6 +70,14 @@ func TestNormalizeConfigMigratesLegacyV1(t *testing.T) {
 	if cfg.AppSetting.FreeTextStyle != FreeTextStyleTranslucentOutline {
 		t.Fatalf("expected invalid free_text_style to fall back to %q, got %q", FreeTextStyleTranslucentOutline, cfg.AppSetting.FreeTextStyle)
 	}
+	cfg.AppSetting.SceneMode = "invalid_scene"
+	cfg.Capture.DetectedScene = "game"
+	cfg.Capture.HasFocusRect = true
+	cfg.Capture.FocusRelW = 0
+	NormalizeConfig(&cfg)
+	if cfg.AppSetting.SceneMode != SceneModeAuto || cfg.Capture.HasFocusRect {
+		t.Fatalf("unexpected scene normalization: mode=%q hasFocus=%v", cfg.AppSetting.SceneMode, cfg.Capture.HasFocusRect)
+	}
 }
 
 func TestWriteAndLoadRoundTrip(t *testing.T) {

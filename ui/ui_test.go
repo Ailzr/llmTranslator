@@ -304,3 +304,46 @@ func TestStatusPillDeduplication(t *testing.T) {
 		t.Fatalf("expected redraw after hideOverlay, got shows=%d", ov.shows)
 	}
 }
+
+func TestSceneStabilityAndSummary(t *testing.T) {
+	manga := configs.SceneState{ConfiguredMode: configs.SceneModeManga, EffectiveScene: configs.SceneModeManga}
+	gameFocus := configs.SceneState{
+		ConfiguredMode: configs.SceneModeAuto,
+		DetectedScene:  configs.SceneModeGame,
+		EffectiveScene: configs.SceneModeGame,
+		HasFocusRect:   true,
+		FocusRelX:      0.06, FocusRelY: 0.65, FocusRelW: 0.88, FocusRelH: 0.25,
+	}
+	gameNoFocus := configs.SceneState{ConfiguredMode: configs.SceneModeGame, EffectiveScene: configs.SceneModeGame}
+
+	// Sakura petals drifting across sky: big global change, quiet focus box.
+	sakuraDiff := utils.FrameDiffMetrics{
+		MAD: 2.8, ChangedRatio: 0.05,
+		HasFocus: true, FocusMAD: 0.2, FocusChangedRatio: 0.002,
+	}
+	if isFrameStableForScene(sakuraDiff, manga) {
+		t.Fatalf("expected manga mode to stay strict on global motion")
+	}
+	if !isFrameStableForScene(sakuraDiff, gameFocus) {
+		t.Fatalf("expected game mode with quiet focus ROI to be stable despite sky sakura")
+	}
+	if shouldCancelInFlightForScene(sakuraDiff, gameFocus) {
+		t.Fatalf("expected sky sakura outside focus ROI NOT to cancel in-flight game translation")
+	}
+
+	// Small stray particle scatter with no focus box.
+	scatter := utils.FrameDiffMetrics{MAD: 0.7, ChangedRatio: 0.009}
+	if isFrameStableForScene(scatter, manga) {
+		t.Fatalf("expected manga mode to reject scattered changes")
+	}
+	if !isFrameStableForScene(scatter, gameNoFocus) {
+		t.Fatalf("expected game mode without focus ROI to tolerate scattered background particles")
+	}
+
+	if got := sceneModeSummary(gameFocus, false); got != "自动 · 游戏（权重区 6%..94%, 65%..90%）" {
+		t.Fatalf("unexpected scene summary: %q", got)
+	}
+	if got := sceneModeSummary(gameFocus, true); got != "识别中..." {
+		t.Fatalf("unexpected detecting summary: %q", got)
+	}
+}

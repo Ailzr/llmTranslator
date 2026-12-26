@@ -10,6 +10,7 @@ const (
 	ModeImageSubtitle   = "image_subtitle"
 	ModeImageReplace    = "image_replace"
 	ModeImageReplaceSoM = "image_replace_som"
+	ModeSceneClassify   = "scene_classify"
 )
 
 // HistoryTurn 记录一轮纯文本对话上下文（不重复发送历史图片）。
@@ -50,6 +51,14 @@ type IDBlock struct {
 	ID       int    `json:"id"`
 	Text     string `json:"text"`
 	Original string `json:"original,omitempty"`
+}
+
+// SceneResult 描述绑定窗口时 VLM 对画面场景类型与游戏重点权重区域的识别结果。
+type SceneResult struct {
+	Scene    string `json:"scene"`               // "manga" | "game"
+	HasFocus bool   `json:"has_focus,omitempty"` // 是否有明确的主对白/字幕区域
+	FocusBox [4]int `json:"focus_box,omitempty"` // [left, top, right, bottom]，0..1000 归一化
+	Reason   string `json:"reason,omitempty"`
 }
 
 // Client 为 OpenAI / Anthropic 兼容协议的统一客户端接口。

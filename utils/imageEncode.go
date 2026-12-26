@@ -15,10 +15,67 @@ const (
 	frameCellChangedDelta = 4
 )
 
-// FrameDiffMetrics 描述两帧灰度签名之间的整体变化与局部变化比例。
+// FrameDiffMetrics 描述两帧灰度签名之间的整体变化、局部变化比例及重点权重区指标。
 type FrameDiffMetrics struct {
-	MAD          float64 // 全局平均绝对误差（0..255）
-	ChangedRatio float64 // 差异超过阈值的网格占比（0..1），用于捕捉平滑翻页尾段与逐字打字机文本
+	MAD               float64 // 全局平均绝对误差（0..255）
+	ChangedRatio      float64 // 全局差异超过阈值的网格占比（0..1），用于捕捉平滑翻页尾段与逐字打字机文本
+	HasFocus          bool
+	FocusMAD          float64 // 重点权重区内的平均绝对误差（0..255）
+	FocusChangedRatio float64 // 重点权重区内的变化网格占比（0..1）
+}
+
+// ComputeWeightedFrameDiff 计算全图及可选归一化重点权重区 [x, y, w, h] (0..1) 内的灰度签名差异。
+func ComputeWeightedFrameDiff(a, b [FrameSigEdge * FrameSigEdge]uint8, hasFocus bool, fx, fy, fw, fh float64) FrameDiffMetrics {
+	m := ComputeFrameDiff(a, b)
+	if !hasFocus || fw <= 0 || fh <= 0 {
+		return m
+	}
+	clampCell := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v >= FrameSigEdge {
+			return FrameSigEdge - 1
+		}
+		return v
+	}
+	x1 := clampCell(int(math.Floor(fx * FrameSigEdge)))
+	y1 := clampCell(int(math.Floor(fy * FrameSigEdge)))
+	x2 := clampCell(int(math.Ceil((fx+fw)*FrameSigEdge)) - 1)
+	y2 := clampCell(int(math.Ceil((fy+fh)*FrameSigEdge)) - 1)
+	if x2 < x1 {
+		x2 = x1
+	}
+	if y2 < y1 {
+		y2 = y1
+	}
+
+	var (
+		sum     int
+		changed int
+		count   int
+	)
+	for gy := y1; gy <= y2; gy++ {
+		row := gy * FrameSigEdge
+		for gx := x1; gx <= x2; gx++ {
+			d := int(a[row+gx]) - int(b[row+gx])
+			if d < 0 {
+				d = -d
+			}
+			sum += d
+			if d > frameCellChangedDelta {
+				changed++
+			}
+			count++
+		}
+	}
+	if count == 0 {
+		return m
+	}
+	m.HasFocus = true
+	m.FocusMAD = float64(sum) / float64(count)
+	m.FocusChangedRatio = float64(changed) / float64(count)
+	return m
 }
 
 // PrepareImageForLLM 将截图在内存中按需等比缩小并编码为 PNG（小图锐利）或 JPEG（大图省流量/防超限）。

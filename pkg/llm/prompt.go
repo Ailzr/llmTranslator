@@ -59,6 +59,16 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 				srcHint, targetName,
 			))
 		}
+	case ModeSceneClassify:
+		sys.WriteString(
+			"你是窗口场景分类器。请结合窗口进程名、标题和截图，判断当前画面属于“漫画（manga）”还是“游戏（game）”。\n" +
+				"严格只输出合法 JSON 对象，不要包含 Markdown 代码块或任何多余说明，格式如下：\n" +
+				`{"scene":"game","focus_box":[x1,y1,x2,y2],"reason":"简短说明"}` + "\n" +
+				"规则：\n" +
+				"1. scene 只能是 \"manga\"（漫画/条漫阅读器/静态分格气泡）或 \"game\"（Galgame/视觉小说/RPG/二游/动态粒子背景）。\n" +
+				"2. 若 scene 为 \"game\" 且文字主要出现在固定区域（如底部对话框、字幕带、对白区域），请给出略微留边的 focus_box=[left,top,right,bottom]（0~1000 归一化整数坐标），用于忽略背景飘樱花/下雪/云朵/Live2D 等干扰。\n" +
+				"3. 若 scene 为 \"manga\" 或文字分散在全屏没有固定区域，请设 \"focus_box\": null。",
+		)
 	default:
 		sys.WriteString(fmt.Sprintf(
 			"你是一个翻译助手。请将用户提供的文本%s准确自然地翻译成%s，保持专业术语准确，保留数字和专有名词，不要回复其他内容，仅回复翻译出来的文本。",
@@ -66,13 +76,13 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 		))
 	}
 
-	if extra := strings.TrimSpace(req.SystemPrompt); extra != "" {
+	if extra := strings.TrimSpace(req.SystemPrompt); extra != "" && req.Mode != ModeSceneClassify {
 		sys.WriteString("\n\n补充翻译要求：\n")
 		sys.WriteString(extra)
 	}
 
 	var usr strings.Builder
-	if len(req.History) > 0 {
+	if len(req.History) > 0 && req.Mode != ModeSceneClassify {
 		const maxHistoryRunes = 600
 		used := 0
 		var histBuf strings.Builder
@@ -113,6 +123,8 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 		usr.WriteString("请定位图中所有对话/文本区域并按 JSON 格式输出中文或目标语言替换结果。")
 	case ModeImageSubtitle:
 		usr.WriteString("请翻译这张截图中的文字。")
+	case ModeSceneClassify:
+		usr.WriteString(req.Text)
 	default:
 		usr.WriteString(req.Text)
 	}

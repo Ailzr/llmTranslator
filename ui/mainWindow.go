@@ -45,10 +45,12 @@ type MainWindow struct {
 	translatorWinVisible atomic.Bool
 	stateListeners       []func()
 
-	captureMu       sync.Mutex
-	cancelCaptureFn func()
-	captureSeq      uint64
-	boundHWND       atomic.Uintptr
+	captureMu         sync.Mutex
+	cancelCaptureFn   func()
+	captureSeq        uint64
+	sceneDetectSeq    uint64
+	sceneDetectActive atomic.Bool
+	boundHWND         atomic.Uintptr
 }
 
 var mw = &MainWindow{}

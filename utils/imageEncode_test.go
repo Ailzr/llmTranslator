@@ -60,6 +60,33 @@ func TestFrameSignatureAndDiff(t *testing.T) {
 	}
 }
 
+func TestComputeWeightedFrameDiff(t *testing.T) {
+	base := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(base, base.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 80, B: 140, A: 255}), image.Point{}, draw.Src)
+
+	// Sakura petals drifting in upper half (y=0..40) while bottom focus box (y=65..95) stays static.
+	skyMove := image.NewRGBA(base.Bounds())
+	draw.Draw(skyMove, skyMove.Bounds(), base, image.Point{}, draw.Src)
+	draw.Draw(skyMove, image.Rect(10, 5, 190, 35), image.NewUniform(color.RGBA{R: 255, G: 210, B: 220, A: 255}), image.Point{}, draw.Src)
+
+	sBase := ComputeFrameSignature(base)
+	sSky := ComputeFrameSignature(skyMove)
+	m := ComputeWeightedFrameDiff(sBase, sSky, true, 0.05, 0.65, 0.90, 0.30)
+	if !m.HasFocus || m.MAD < 20 || m.FocusMAD != 0 || m.FocusChangedRatio != 0 {
+		t.Fatalf("expected high global diff with zero focus diff, got %+v", m)
+	}
+
+	// Dialogue text change inside focus box.
+	textMove := image.NewRGBA(base.Bounds())
+	draw.Draw(textMove, textMove.Bounds(), base, image.Point{}, draw.Src)
+	draw.Draw(textMove, image.Rect(20, 72, 160, 88), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	sText := ComputeFrameSignature(textMove)
+	mt := ComputeWeightedFrameDiff(sBase, sText, true, 0.05, 0.65, 0.90, 0.30)
+	if mt.FocusMAD < 30 || mt.FocusChangedRatio < 0.3 {
+		t.Fatalf("expected strong focus diff when dialogue changes, got %+v", mt)
+	}
+}
+
 func TestFindContentBounds(t *testing.T) {
 	// 1000x600 image where manga content is on left 550px and right 450px is blank gray margin
 	img := image.NewRGBA(image.Rect(0, 0, 1000, 600))

@@ -202,6 +202,7 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 		configs.Setting.Capture.EndX = hr.Max.X
 		configs.Setting.Capture.EndY = hr.Max.Y
 	}
+	configs.ClearDetectedScene()
 	configs.WriteSettingToFile()
 	if mw.Overlay != nil {
 		mw.Overlay.SetAnchorWindow(win.Handle)
@@ -209,10 +210,13 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 	logHelper.WriteInfo("已绑定窗口源: hwnd=%d proc=%q title=%q class=%q rect=%v", win.Handle, win.Process, win.Title, win.Class, hr)
 	fyne.Do(mw.ResizeShowWindow)
 	mw.notifyStateChanged()
+	mw.triggerSceneDetectForBound(win, false)
 }
 
 // ClearCaptureTarget 清除当前绑定的窗口或固定选区。
 func (mw *MainWindow) ClearCaptureTarget() {
+	mw.nextSceneDetectSeq()
+	mw.sceneDetectActive.Store(false)
 	mw.boundHWND.Store(0)
 	if mw.Overlay != nil {
 		mw.Overlay.SetAnchorWindow(0)
@@ -342,6 +346,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.Setting.Capture.StartY = res.ScreenRect.Min.Y
 			configs.Setting.Capture.EndX = res.ScreenRect.Max.X
 			configs.Setting.Capture.EndY = res.ScreenRect.Max.Y
+			configs.ClearDetectedScene()
 			logHelper.WriteInfo("已保存窗口捕捉源: proc=%q title=%q hasSub=%v rect=%v", res.Window.Process, res.Window.Title, res.HasSubRect, res.ScreenRect)
 			fyne.Do(func() {
 				msg := "已绑定窗口：" + res.Window.DisplayLabel()
@@ -351,6 +356,8 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 				mw.App.SendNotification(fyne.NewNotification("捕捉源已更新", msg))
 			})
 		} else {
+			mw.nextSceneDetectSeq()
+			mw.sceneDetectActive.Store(false)
 			mw.boundHWND.Store(0)
 			if mw.Overlay != nil {
 				mw.Overlay.SetAnchorWindow(0)
@@ -364,6 +371,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.Setting.Capture.StartY = res.ScreenRect.Min.Y
 			configs.Setting.Capture.EndX = res.ScreenRect.Max.X
 			configs.Setting.Capture.EndY = res.ScreenRect.Max.Y
+			configs.ClearDetectedScene()
 			logHelper.WriteInfo("已保存固定区域: %v", res.ScreenRect)
 		}
 		configs.WriteSettingToFile()
@@ -372,5 +380,8 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			mw.restoreMainWindowIfNeeded()
 		})
 		mw.notifyStateChanged()
+		if res.IsWindow {
+			mw.triggerSceneDetectForBound(res.Window, false)
+		}
 	})
 }

@@ -594,14 +594,14 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			if detErr != nil {
 				logHelper.Warn("本地气泡检测失败，回退纯 VLM 坐标模式: %v", detErr)
 			} else if len(detected) == 0 {
-				if fromAutoWatch {
+				if fromAutoWatch && configs.GetSceneState().EffectiveScene != configs.SceneModeGame {
 					haltLoading()
 					mw.hideOverlay()
 					mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
 					mw.notifyStateChanged()
 					return true
 				}
-				// 手动触发未检测到漫画气泡时继续回退纯 VLM，兼容特殊字体游戏画面。
+				// 游戏模式或手动触发未检测到漫画气泡时继续回退纯 VLM，兼容无框字幕/Galgame 画面。
 			} else {
 				idToMeta := buildIDToRegionMeta(detected, contentRect, fullBounds)
 				annotated := detector.DrawNumberedBoxes(sendImg, detected)
@@ -966,12 +966,53 @@ func (mw *MainWindow) ToggleAutoWatch() {
 }
 
 func isFrameStable(d utils.FrameDiffMetrics) bool {
-	// 严格判定：避免漫画平滑翻页尾段或 Galgame 逐字输出期间提前抓拍发给 LLM。
+	// 严格判定：避免漫画平滑翻页尾段提前抓拍发给 LLM。
 	return d.MAD < 0.5 && d.ChangedRatio < 0.002
+}
+
+func isFrameStableForScene(d utils.FrameDiffMetrics, scene configs.SceneState) bool {
+	if scene.EffectiveScene == configs.SceneModeGame {
+		if d.HasFocus {
+			// 游戏已提取重点权重区（如底部字幕带）：忽略外部飘樱花/云朵/Live2D 眨眼，仅在权重区内判稳并容许 1~2 片零星花瓣穿过。
+			return d.FocusMAD < 0.9 && d.FocusChangedRatio < 0.008
+		}
+		// 游戏无固定对话框区域：适度放宽全图散点粒子抖动容差。
+		return d.MAD < 1.0 && d.ChangedRatio < 0.012
+	}
+	return isFrameStable(d)
 }
 
 func isSameFrame(d utils.FrameDiffMetrics) bool {
 	return d.MAD < 1.2 && d.ChangedRatio < 0.006
+}
+
+func isSameFrameForScene(d utils.FrameDiffMetrics, scene configs.SceneState) bool {
+	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
+		return d.FocusMAD < 0.9 && d.FocusChangedRatio < 0.008
+	}
+	return isSameFrame(d)
+}
+
+func sceneSoftMovingParams(scene configs.SceneState) (tickLimit int, maxMAD float64, maxCancels int) {
+	if scene.EffectiveScene == configs.SceneModeGame {
+		// 游戏微动（如花瓣穿过文字区）最多等待约 5 tick (~2s)，避免长时间卡死在“等待文字出完...”。
+		return 5, 3.0, 4
+	}
+	return 12, 2.5, 2
+}
+
+func sceneEffectiveMAD(d utils.FrameDiffMetrics, scene configs.SceneState) float64 {
+	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
+		return d.FocusMAD
+	}
+	return d.MAD
+}
+
+func sceneEffectiveChangedRatio(d utils.FrameDiffMetrics, scene configs.SceneState) float64 {
+	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
+		return d.FocusChangedRatio
+	}
+	return d.ChangedRatio
 }
 
 func remapRegionBoxes(blocks []llm.RegionBlock, contentRect, fullBounds image.Rectangle) []llm.RegionBlock {
@@ -1078,6 +1119,16 @@ func shouldCancelInFlight(diff utils.FrameDiffMetrics) bool {
 	return diff.MAD >= 2.0 || diff.ChangedRatio >= 0.04
 }
 
+func shouldCancelInFlightForScene(diff utils.FrameDiffMetrics, scene configs.SceneState) bool {
+	if scene.EffectiveScene == configs.SceneModeGame {
+		if diff.HasFocus {
+			return diff.FocusMAD >= 2.2 || diff.FocusChangedRatio >= 0.04
+		}
+		return diff.MAD >= 2.5 || diff.ChangedRatio >= 0.06
+	}
+	return shouldCancelInFlight(diff)
+}
+
 func autoWatchBackoff(consecutiveCancels int) time.Duration {
 	switch {
 	case consecutiveCancels <= 0:
@@ -1170,6 +1221,11 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				continue
 			}
 
+			scene := configs.GetSceneState()
+			computeDiff := func(a, b [utils.FrameSigEdge * utils.FrameSigEdge]uint8) utils.FrameDiffMetrics {
+				return utils.ComputeWeightedFrameDiff(a, b, scene.HasFocusRect, scene.FocusRelX, scene.FocusRelY, scene.FocusRelW, scene.FocusRelH)
+			}
+
 			sig := utils.ComputeFrameSignature(img)
 			if !hasPrev {
 				prevSig = sig
@@ -1178,9 +1234,13 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				continue
 			}
 
-			diffPrev := utils.ComputeFrameDiff(sig, prevSig)
+			diffPrev := computeDiff(sig, prevSig)
 			prevSig = sig
-			if isFrameStable(diffPrev) {
+			effMAD := sceneEffectiveMAD(diffPrev, scene)
+			effRatio := sceneEffectiveChangedRatio(diffPrev, scene)
+			softTickLimit, softMaxMAD, softMaxCancels := sceneSoftMovingParams(scene)
+
+			if isFrameStableForScene(diffPrev, scene) {
 				stableCount++
 				softMovingTicks = 0
 			} else {
@@ -1189,31 +1249,31 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				cancels := consecutiveCancels
 				sigMu.Unlock()
 
-				// 若有请求正在飞且当前仅是极小局部抖动（如监控折线图/眨眼），保留在途请求，避免无限取消循环。
-				if inFlight && !shouldCancelInFlight(diffPrev) {
+				// 若有请求正在飞且当前仅是极小局部抖动（如监控折线图/背景飘樱花/Live2D 眨眼），保留在途请求，避免无限取消循环。
+				if inFlight && !shouldCancelInFlightForScene(diffPrev, scene) {
 					continue
 				}
-				if diffPrev.MAD < 1.5 && translatedCurrent {
+				if effMAD < 1.5 && translatedCurrent {
 					sigMu.Lock()
-					stillSame := hasLastTranslated && isSameFrame(utils.ComputeFrameDiff(sig, lastTranslatedSig))
+					stillSame := hasLastTranslated && isSameFrameForScene(computeDiff(sig, lastTranslatedSig), scene)
 					sigMu.Unlock()
 					if stillSame {
 						continue
 					}
 				}
-				// 仍处于平滑翻页或 Galgame 逐字输出阶段：仅在非持续变动降频状态时允许 Live2D 微动兜底触发。
-				if diffPrev.MAD < 2.5 && cancels < 2 {
+				// 平滑翻页或 Galgame 逐字输出/背景粒子微动：游戏模式缩短兜底等待，避免花瓣穿过字幕区时长时间卡住。
+				if effMAD < softMaxMAD && cancels < softMaxCancels {
 					softMovingTicks++
 				} else {
 					softMovingTicks = 0
 				}
-				if softMovingTicks >= 12 && !translatedCurrent {
+				if softMovingTicks >= softTickLimit && !translatedCurrent {
 					stableCount = 2
 					softMovingTicks = 0
 				} else {
 					stableCount = 0
 					translatedCurrent = false
-					if inFlight && shouldCancelInFlight(diffPrev) {
+					if inFlight && shouldCancelInFlightForScene(diffPrev, scene) {
 						sigMu.Lock()
 						hasInFlight = false
 						consecutiveCancels++
@@ -1231,7 +1291,9 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 						label := "等待画面稳定..."
 						if cancels >= 3 {
 							label = "画面持续变动，已降频等待稳定..."
-						} else if diffPrev.MAD < 1.5 && diffPrev.ChangedRatio < 0.04 {
+						} else if scene.EffectiveScene == configs.SceneModeManga {
+							label = "等待翻页稳定..."
+						} else if effMAD < 1.5 && effRatio < 0.04 {
 							label = "等待文字出完..."
 						}
 						mw.showStatusOnTargetColored(targetRect, true, label, statusDotAmber)
@@ -1248,8 +1310,8 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			sigMu.Lock()
 			inCooldown := !cooldownUntil.IsZero() && now.Before(cooldownUntil)
 			tooSoon := !lastDispatchAt.IsZero() && now.Sub(lastDispatchAt) < minDispatchGap
-			sameAsTranslated := hasLastTranslated && isSameFrame(utils.ComputeFrameDiff(sig, lastTranslatedSig))
-			sameAsInFlight := hasInFlight && isSameFrame(utils.ComputeFrameDiff(sig, inFlightSig))
+			sameAsTranslated := hasLastTranslated && isSameFrameForScene(computeDiff(sig, lastTranslatedSig), scene)
+			sameAsInFlight := hasInFlight && isSameFrameForScene(computeDiff(sig, inFlightSig), scene)
 			sigMu.Unlock()
 			if inCooldown || tooSoon {
 				continue

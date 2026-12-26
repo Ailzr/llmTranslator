@@ -157,6 +157,40 @@ func createHomeForm() *widget.Form {
 		updatingWindowSelect = false
 	})
 
+	sceneOptions := []string{"自动识别（绑定时检测）", "漫画模式", "游戏模式"}
+	sceneModeToLabel := func(mode string) string {
+		switch mode {
+		case configs.SceneModeManga:
+			return "漫画模式"
+		case configs.SceneModeGame:
+			return "游戏模式"
+		default:
+			return "自动识别（绑定时检测）"
+		}
+	}
+	labelToSceneMode := func(label string) string {
+		switch label {
+		case "漫画模式":
+			return configs.SceneModeManga
+		case "游戏模式":
+			return configs.SceneModeGame
+		default:
+			return configs.SceneModeAuto
+		}
+	}
+	updatingSceneSelect := false
+	sceneSelect := widget.NewSelect(sceneOptions, func(label string) {
+		if updatingSceneSelect {
+			return
+		}
+		configs.SetSceneMode(labelToSceneMode(label))
+		configs.WriteSettingToFile()
+		mw.notifyStateChanged()
+	})
+	redetectBtn := widget.NewButton("重新识别", func() {
+		mw.RedetectBoundScene()
+	})
+
 	refreshStatus := func() {
 		profile, ok := configs.ActiveProfile()
 		profileDesc := "未配置"
@@ -176,15 +210,25 @@ func createHomeForm() *widget.Form {
 			watchDesc = "运行中"
 		}
 		detDesc := detectorStatusSummary()
+		sceneState := configs.GetSceneState()
+		updatingSceneSelect = true
+		sceneSelect.SetSelected(sceneModeToLabel(sceneState.ConfiguredMode))
+		updatingSceneSelect = false
+		if mw.sceneDetectActive.Load() {
+			redetectBtn.Disable()
+		} else {
+			redetectBtn.Enable()
+		}
 		if configs.Setting.Capture.Mode != configs.CaptureModeWindow && windowSelect.Selected != "" {
 			updatingWindowSelect = true
 			windowSelect.ClearSelected()
 			updatingWindowSelect = false
 		}
 		statusLabel.SetText(fmt.Sprintf(
-			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮 | 画面缓存：%d 页",
+			"当前接口：%s\n显示模式：%s\n场景识别：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮 | 画面缓存：%d 页",
 			profileDesc,
 			displayModeLabel(configs.Setting.AppSetting.DisplayMode),
+			sceneModeSummary(sceneState, mw.sceneDetectActive.Load()),
 			overlayDesc,
 			detDesc,
 			formatCaptureTargetSummary(),
@@ -301,6 +345,7 @@ func createHomeForm() *widget.Form {
 			{Text: "运行状态", Widget: statusLabel},
 			{Text: "窗口捕捉源", Widget: windowSelect},
 			{Text: "其他方式", Widget: container.NewGridWithColumns(2, pickBtn, clearBindBtn)},
+			{Text: "场景模式", Widget: container.NewBorder(nil, nil, nil, redetectBtn, sceneSelect)},
 			{Text: "快捷控制", Widget: container.NewGridWithColumns(2, watchBtn, overlayBtn)},
 			{Text: "连接与记忆", Widget: container.NewGridWithColumns(3, testBtn, clearHistoryBtn, clearCacheBtn)},
 			{Text: "连接状态", Widget: connStatus},

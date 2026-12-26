@@ -26,6 +26,10 @@ const (
 	FreeTextStyleSkip               = "skip"
 	FreeTextStyleOpaque             = "opaque"
 
+	SceneModeAuto  = "auto"
+	SceneModeManga = "manga"
+	SceneModeGame  = "game"
+
 	CurrentConfigVersion = "2.2.0"
 )
 
@@ -57,6 +61,12 @@ type Capture struct {
 	SubRelY       float64 `json:"sub_rel_y,omitempty"`
 	SubRelW       float64 `json:"sub_rel_w,omitempty"`
 	SubRelH       float64 `json:"sub_rel_h,omitempty"`
+	DetectedScene string  `json:"detected_scene,omitempty"` // "" | "manga" | "game"
+	HasFocusRect  bool    `json:"has_focus_rect,omitempty"` // 游戏重点权重监测区（相对当前捕捉画面 0..1）
+	FocusRelX     float64 `json:"focus_rel_x,omitempty"`
+	FocusRelY     float64 `json:"focus_rel_y,omitempty"`
+	FocusRelW     float64 `json:"focus_rel_w,omitempty"`
+	FocusRelH     float64 `json:"focus_rel_h,omitempty"`
 }
 
 type LLMProfile struct {
@@ -104,6 +114,7 @@ type AppSetting struct {
 	AutoWatchMs       int     `json:"auto_watch_ms"`
 	UseBubbleDetector bool    `json:"use_bubble_detector"`
 	FreeTextStyle     string  `json:"free_text_style"`
+	SceneMode         string  `json:"scene_mode"`
 }
 
 // DefaultProfiles 返回内置的 Strata、DeepSeek、阿里云百炼与自定义双协议预设。
@@ -210,6 +221,7 @@ func DefaultConfig() Config {
 			AutoWatchMs:       400,
 			UseBubbleDetector: true,
 			FreeTextStyle:     FreeTextStyleTranslucentOutline,
+			SceneMode:         SceneModeAuto,
 		},
 		Version: CurrentConfigVersion,
 	}
@@ -320,6 +332,23 @@ func NormalizeConfig(cfg *Config) {
 		cfg.AppSetting.FreeTextStyle = defaults.AppSetting.FreeTextStyle
 	}
 
+	switch cfg.AppSetting.SceneMode {
+	case SceneModeAuto, SceneModeManga, SceneModeGame:
+	default:
+		cfg.AppSetting.SceneMode = defaults.AppSetting.SceneMode
+	}
+
+	switch cfg.Capture.DetectedScene {
+	case "", SceneModeManga, SceneModeGame:
+	default:
+		cfg.Capture.DetectedScene = ""
+	}
+
+	if cfg.Capture.HasFocusRect && (cfg.Capture.FocusRelW <= 0 || cfg.Capture.FocusRelH <= 0) {
+		cfg.Capture.HasFocusRect = false
+		cfg.Capture.FocusRelX, cfg.Capture.FocusRelY, cfg.Capture.FocusRelW, cfg.Capture.FocusRelH = 0, 0, 0, 0
+	}
+
 	switch cfg.Capture.Mode {
 	case CaptureModeWindow, CaptureModeRegion:
 	default:
@@ -335,6 +364,89 @@ func NormalizeConfig(cfg *Config) {
 	}
 
 	cfg.Version = CurrentConfigVersion
+}
+
+// SceneState 为线程安全的场景模式与重点权重区快照。
+type SceneState struct {
+	ConfiguredMode string // "auto" | "manga" | "game"
+	DetectedScene  string // "" | "manga" | "game"
+	EffectiveScene string // "" | "manga" | "game"
+	HasFocusRect   bool
+	FocusRelX      float64
+	FocusRelY      float64
+	FocusRelW      float64
+	FocusRelH      float64
+}
+
+// GetSceneState 返回当前场景模式与重点权重区域的线程安全快照。
+func GetSceneState() SceneState {
+	configMu.RLock()
+	defer configMu.RUnlock()
+
+	mode := Setting.AppSetting.SceneMode
+	if mode != SceneModeManga && mode != SceneModeGame {
+		mode = SceneModeAuto
+	}
+	det := Setting.Capture.DetectedScene
+	if det != SceneModeManga && det != SceneModeGame {
+		det = ""
+	}
+	eff := mode
+	if mode == SceneModeAuto {
+		eff = det
+	}
+	hasFocus := Setting.Capture.HasFocusRect && Setting.Capture.FocusRelW > 0 && Setting.Capture.FocusRelH > 0
+	// 仅在游戏模式下启用重点权重区域，漫画模式始终全局判稳。
+	if eff != SceneModeGame {
+		hasFocus = false
+	}
+	return SceneState{
+		ConfiguredMode: mode,
+		DetectedScene:  det,
+		EffectiveScene: eff,
+		HasFocusRect:   hasFocus,
+		FocusRelX:      Setting.Capture.FocusRelX,
+		FocusRelY:      Setting.Capture.FocusRelY,
+		FocusRelW:      Setting.Capture.FocusRelW,
+		FocusRelH:      Setting.Capture.FocusRelH,
+	}
+}
+
+// SetSceneMode 线程安全地更新场景模式配置。
+func SetSceneMode(mode string) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	switch mode {
+	case SceneModeManga, SceneModeGame:
+		Setting.AppSetting.SceneMode = mode
+	default:
+		Setting.AppSetting.SceneMode = SceneModeAuto
+	}
+}
+
+// SetDetectedScene 线程安全地更新当前绑定目标的自动识别场景及重点权重区域。
+func SetDetectedScene(scene string, hasFocus bool, rx, ry, rw, rh float64) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if scene != SceneModeManga && scene != SceneModeGame {
+		scene = ""
+	}
+	Setting.Capture.DetectedScene = scene
+	if scene == SceneModeGame && hasFocus && rw > 0 && rh > 0 {
+		Setting.Capture.HasFocusRect = true
+		Setting.Capture.FocusRelX = rx
+		Setting.Capture.FocusRelY = ry
+		Setting.Capture.FocusRelW = rw
+		Setting.Capture.FocusRelH = rh
+	} else {
+		Setting.Capture.HasFocusRect = false
+		Setting.Capture.FocusRelX, Setting.Capture.FocusRelY, Setting.Capture.FocusRelW, Setting.Capture.FocusRelH = 0, 0, 0, 0
+	}
+}
+
+// ClearDetectedScene 清除当前绑定目标的识别场景与重点权重区。
+func ClearDetectedScene() {
+	SetDetectedScene("", false, 0, 0, 0, 0)
 }
 
 // ActiveProfile 返回当前选中的 LLM 配置，不存在时回退至第一条。
