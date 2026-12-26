@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -19,13 +20,6 @@ const (
 )
 
 var logMu sync.Mutex
-
-func init() {
-	// 创建logs文件夹
-	if err := os.MkdirAll("logs", 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "创建logs文件夹失败: %v\n", err)
-	}
-}
 
 func formatMessage(log string, a ...any) string {
 	if len(a) == 0 {
@@ -54,14 +48,28 @@ func Warn(log string, a ...any) {
 
 func Error(log string, a ...any) {
 	cmdOutput("ERROR", log, redPre, blackBack, a...)
-	writeLog(2, log, a...)
+	writeLog(2, "ERROR", log, a...)
+}
+
+func WriteInfo(log string, a ...any) {
+	cmdOutput("INFO", log, greenPre, blackBack, a...)
+	writeLog(2, "INFO", log, a...)
 }
 
 func WriteLog(log string, a ...any) {
-	writeLog(2, log, a...)
+	writeLog(2, "ERROR", log, a...)
 }
 
-func writeLog(skip int, log string, a ...any) {
+// RecoverPanic 必须在 defer 语句中直接调用，用于捕获并落盘无控制台 GUI 程序的 panic 堆栈。
+func RecoverPanic(tag string) {
+	if r := recover(); r != nil {
+		msg := fmt.Sprintf("PANIC [%s]: %v\n%s", tag, r, string(debug.Stack()))
+		cmdOutput("ERROR", "%s", redPre, blackBack, msg)
+		writeLog(2, "PANIC", "%s", msg)
+	}
+}
+
+func writeLog(skip int, level, log string, a ...any) {
 	msg := formatMessage(log, a...)
 
 	// 获取报错位置
@@ -88,7 +96,7 @@ func writeLog(skip int, log string, a ...any) {
 
 	// 获取当前时间
 	currentTime := time.Now().Format(timeLayout)
-	if _, err = fmt.Fprintf(file, "ERROR | %s | %s:%d | error info: %s\n", currentTime, callFile, line, msg); err != nil {
+	if _, err = fmt.Fprintf(file, "%s | %s | %s:%d | info: %s\n", level, currentTime, callFile, line, msg); err != nil {
 		fmt.Fprintf(os.Stderr, "写入日志文件失败: %v\n", err)
 	}
 }

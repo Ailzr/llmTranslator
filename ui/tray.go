@@ -2,41 +2,57 @@ package ui
 
 import (
 	"errors"
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/driver/desktop"
 	"net"
 	"strings"
 	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/driver/desktop"
 )
 
 func startTray(mw *MainWindow) {
-	// 系统托盘
 	if desk, ok := mw.App.(desktop.App); ok {
 		m := fyne.NewMenu("llmTranslator",
-			fyne.NewMenuItem("显示", func() {
+			fyne.NewMenuItem("显示主窗口", func() {
 				mw.Window.Show()
 				mw.Window.RequestFocus()
 				mw.isTray = false
-			}))
+			}),
+			fyne.NewMenuItemSeparator(),
+			fyne.NewMenuItem("隐藏/显示覆盖层", func() {
+				mw.ToggleOverlay()
+			}),
+			fyne.NewMenuItem("开关自动监测", func() {
+				mw.ToggleAutoWatch()
+			}),
+			fyne.NewMenuItem("复制最近译文", func() {
+				mw.CopyLastTranslation()
+			}),
+			fyne.NewMenuItem("清空上下文记忆", func() {
+				mw.ClearHistory()
+			}),
+			fyne.NewMenuItemSeparator(),
+			fyne.NewMenuItem("退出", func() {
+				mw.App.Quit()
+			}),
+		)
 		desk.SetSystemTrayMenu(m)
 		desk.SetSystemTrayIcon(resourceIconPng)
 	}
 
-	// 将关闭按钮修改为隐藏
 	mw.Window.SetCloseIntercept(func() {
 		mw.Window.Hide()
 		mw.isTray = true
 	})
 
-	// 将翻译结果展示窗口的关闭按钮也修改为隐藏
 	if mw.TranslatorWindow != nil {
 		mw.TranslatorWindow.SetCloseIntercept(func() {
 			mw.TranslatorWindow.Hide()
+			mw.translatorWinVisible.Store(false)
 		})
 	}
 }
 
-// 发送激活信号到已有实例
 func sendActivateSignal() {
 	conn, err := net.DialTimeout("tcp", ipcPort, time.Second)
 	if err != nil {
@@ -46,7 +62,6 @@ func sendActivateSignal() {
 	_, _ = conn.Write([]byte("activate"))
 }
 
-// 监听激活信号
 func listenForActivateSignal(mw *MainWindow) {
 	for {
 		conn, err := mw.Listener.Accept()
