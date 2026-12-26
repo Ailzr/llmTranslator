@@ -8,15 +8,15 @@ import (
 )
 
 func (mw *MainWindow) CaptureAndTranslate() {
-	mw.CaptureSelectArea(false, func(screen *image.RGBA, sel image.Rectangle) {
+	mw.CaptureSelectArea(false, func(screen *image.RGBA, localSel, screenSel image.Rectangle) {
 		fyne.Do(func() {
 			mw.closeCaptureWindow()
 		})
 
-		if sel.Empty() {
+		if localSel.Empty() || screenSel.Empty() {
 			return
 		}
-		subImg := utils.ToRGBA(screen.SubImage(sel))
-		mw.TranslateRect(sel, subImg)
+		subImg := utils.ToRGBA(screen.SubImage(localSel))
+		mw.TranslateRect(screenSel, subImg)
 	})
 }

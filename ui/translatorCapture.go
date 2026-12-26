@@ -32,6 +32,18 @@ func scaleLogicalToImageRect(logicalSel image.Rectangle, overlaySize fyne.Size, 
 	return image.Rect(minX, minY, maxX, maxY).Intersect(imgBounds)
 }
 
+// mapSelectionToScreen 将逻辑框选区域分别映射到截图局部像素坐标 (localSel)
+// 与虚拟桌面真实物理坐标 (screenSel)，兼容副屏负坐标与跨屏混合 DPI。
+func mapSelectionToScreen(logicalSel image.Rectangle, overlaySize fyne.Size, displayBounds image.Rectangle) (localSel, screenSel image.Rectangle) {
+	localBounds := image.Rect(0, 0, displayBounds.Dx(), displayBounds.Dy())
+	localSel = scaleLogicalToImageRect(logicalSel, overlaySize, localBounds)
+	if localSel.Empty() {
+		return image.Rectangle{}, image.Rectangle{}
+	}
+	screenSel = localSel.Add(displayBounds.Min)
+	return localSel, screenSel
+}
+
 func (mw *MainWindow) restoreMainWindowIfNeeded() {
 	if !mw.isTray && mw.Window != nil {
 		mw.Window.Show()
@@ -45,7 +57,10 @@ func (mw *MainWindow) closeCaptureWindow() {
 	}
 }
 
-func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *image.RGBA, sel image.Rectangle)) {
+func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *image.RGBA, localSel, screenSel image.Rectangle)) {
+	// 立即锁定触发瞬间鼠标光标所在的显示器，避免隐藏窗口/短暂等待期间鼠标移动切屏。
+	targetBounds, boundsErr := utils.DisplayBoundsAtCursor()
+
 	fyne.DoAndWait(func() {
 		mw.closeCaptureWindow()
 		if !mw.isTray && mw.Window != nil {
@@ -61,7 +76,16 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 
 	go func() {
 		time.Sleep(250 * time.Millisecond)
-		img, err := utils.CaptureAllScreen()
+
+		var (
+			img *image.RGBA
+			err error
+		)
+		if boundsErr == nil && !targetBounds.Empty() {
+			img, err = utils.CaptureDisplayBounds(targetBounds)
+		} else {
+			img, targetBounds, err = utils.CaptureDisplayAtCursor()
+		}
 		if err != nil {
 			logHelper.Error("全屏截图失败: %v", err)
 			fyne.Do(func() {
@@ -95,9 +119,7 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 		overlayWidget := newSelectOverlay(result, cancelCapture)
 
 		fyne.Do(func() {
-			mw.CaptureWindow = mw.App.NewWindow("截屏")
-			mw.CaptureWindow.SetFullScreen(true)
-			mw.CaptureWindow.SetPadded(false)
+			mw.CaptureWindow = newCaptureWindow(mw.App)
 			mw.CaptureWindow.SetCloseIntercept(cancelCapture)
 			mw.CaptureWindow.SetContent(container.NewStack(bg, overlayWidget))
 			if dc, ok := mw.CaptureWindow.Canvas().(desktop.Canvas); ok {
@@ -108,17 +130,18 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 				})
 			}
 			mw.CaptureWindow.Show()
+			positionCaptureWindow(mw.CaptureWindow, targetBounds)
 		})
 
 		go func() {
 			select {
 			case res := <-result:
-				sel := scaleLogicalToImageRect(res.rect, res.overlaySize, img.Bounds())
-				if sel.Empty() {
+				localSel, screenSel := mapSelectionToScreen(res.rect, res.overlaySize, targetBounds)
+				if localSel.Empty() || screenSel.Empty() {
 					cancelCapture()
 					return
 				}
-				onSelect(img, sel)
+				onSelect(img, localSel, screenSel)
 			case <-cancel:
 			}
 		}()
@@ -126,11 +149,11 @@ func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *ima
 }
 
 func (mw *MainWindow) CaptureToClipboard() {
-	mw.CaptureSelectArea(false, func(img *image.RGBA, sel image.Rectangle) {
+	mw.CaptureSelectArea(false, func(img *image.RGBA, localSel, _ image.Rectangle) {
 		fyne.Do(func() {
 			mw.closeCaptureWindow()
 		})
-		subImg := img.SubImage(sel)
+		subImg := img.SubImage(localSel)
 		go func() {
 			if err := utils.ImageToClipboard(subImg); err != nil {
 				logHelper.Error("截图复制到剪贴板失败: %v", err)
@@ -140,21 +163,21 @@ func (mw *MainWindow) CaptureToClipboard() {
 }
 
 func (mw *MainWindow) CaptureAndSaveSelection() {
-	mw.CaptureSelectArea(true, func(_ *image.RGBA, sel image.Rectangle) {
+	mw.CaptureSelectArea(true, func(_ *image.RGBA, _, screenSel image.Rectangle) {
 		fyne.Do(func() {
 			if mw.CaptureWindow == nil {
 				mw.restoreMainWindowIfNeeded()
 				return
 			}
 			dialog.ShowConfirm("确认选区",
-				fmt.Sprintf("是否使用坐标 %v ？", sel),
+				fmt.Sprintf("是否使用坐标 %v ？", screenSel),
 				func(ok bool) {
 					mw.closeCaptureWindow()
 					if ok {
-						configs.Setting.Capture.StartX = sel.Min.X
-						configs.Setting.Capture.StartY = sel.Min.Y
-						configs.Setting.Capture.EndX = sel.Max.X
-						configs.Setting.Capture.EndY = sel.Max.Y
+						configs.Setting.Capture.StartX = screenSel.Min.X
+						configs.Setting.Capture.StartY = screenSel.Min.Y
+						configs.Setting.Capture.EndX = screenSel.Max.X
+						configs.Setting.Capture.EndY = screenSel.Max.Y
 						configs.WriteSettingToFile()
 						mw.ResizeShowWindow()
 						mw.notifyStateChanged()

@@ -47,3 +47,31 @@ func TestScaleLogicalToImageRect(t *testing.T) {
 		t.Fatalf("got %v, want %v", clamped, wantClamped)
 	}
 }
+
+func TestMapSelectionToScreen(t *testing.T) {
+	// 左侧负坐标副屏（1920x1080，100% DPI）
+	local, screen := mapSelectionToScreen(
+		image.Rect(100, 200, 500, 600),
+		fyne.NewSize(1920, 1080),
+		image.Rect(-1920, 0, 0, 1080),
+	)
+	if local != image.Rect(100, 200, 500, 600) {
+		t.Fatalf("unexpected left localSel: %v", local)
+	}
+	if screen != image.Rect(-1820, 200, -1420, 600) {
+		t.Fatalf("unexpected left screenSel: %v", screen)
+	}
+
+	// 右侧 4K 150% DPI 副屏（物理 3840x2160，逻辑 2560x1440）
+	local, screen = mapSelectionToScreen(
+		image.Rect(100, 200, 500, 400),
+		fyne.NewSize(2560, 1440),
+		image.Rect(1920, 0, 5760, 2160),
+	)
+	if local != image.Rect(150, 300, 750, 600) {
+		t.Fatalf("unexpected right localSel: %v", local)
+	}
+	if screen != image.Rect(2070, 300, 2670, 600) {
+		t.Fatalf("unexpected right screenSel: %v", screen)
+	}
+}

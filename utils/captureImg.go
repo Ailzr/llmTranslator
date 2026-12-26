@@ -8,30 +8,84 @@ import (
 	"image/draw"
 )
 
-// VirtualScreenBounds 返回所有活跃显示器的并集矩形。
-func VirtualScreenBounds() image.Rectangle {
+// AllDisplayBounds 返回所有活跃显示器的物理像素边界切片。
+func AllDisplayBounds() []image.Rectangle {
 	n := screenshot.NumActiveDisplays()
 	if n <= 0 {
+		return nil
+	}
+	displays := make([]image.Rectangle, 0, n)
+	for i := 0; i < n; i++ {
+		displays = append(displays, screenshot.GetDisplayBounds(i))
+	}
+	return displays
+}
+
+// SelectDisplayBounds 从给定显示器边界列表中选择包含 pt 的显示器；
+// 若无显示器严格包含 pt（如边缘或无效坐标），回退到第一块显示器。
+func SelectDisplayBounds(displays []image.Rectangle, pt image.Point) image.Rectangle {
+	for _, b := range displays {
+		if pt.In(b) {
+			return b
+		}
+	}
+	if len(displays) > 0 {
+		return displays[0]
+	}
+	return image.Rectangle{}
+}
+
+// DisplayBoundsAtCursor 返回当前鼠标光标所在显示器的物理像素边界。
+func DisplayBoundsAtCursor() (image.Rectangle, error) {
+	displays := AllDisplayBounds()
+	if len(displays) == 0 {
+		return image.Rectangle{}, errors.New("没有找到显示器")
+	}
+	pt, err := GetCursorPos()
+	if err != nil {
+		return displays[0], nil
+	}
+	return SelectDisplayBounds(displays, pt), nil
+}
+
+// VirtualScreenBounds 返回所有活跃显示器的并集矩形。
+func VirtualScreenBounds() image.Rectangle {
+	displays := AllDisplayBounds()
+	if len(displays) == 0 {
 		return image.Rectangle{}
 	}
-	bounds := screenshot.GetDisplayBounds(0)
-	for i := 1; i < n; i++ {
-		bounds = bounds.Union(screenshot.GetDisplayBounds(i))
+	bounds := displays[0]
+	for _, b := range displays[1:] {
+		bounds = bounds.Union(b)
 	}
 	return bounds
 }
 
-func CaptureAllScreen() (*image.RGBA, error) {
-	n := screenshot.NumActiveDisplays()
-	if n <= 0 {
-		return nil, errors.New("没有找到显示器")
+// CaptureDisplayBounds 截取指定显示器边界矩形内的屏幕图像（返回的 img.Bounds() 从 (0,0) 开始）。
+func CaptureDisplayBounds(bounds image.Rectangle) (*image.RGBA, error) {
+	if bounds.Empty() {
+		return nil, errors.New("显示器边界无效")
 	}
-	bounds := screenshot.GetDisplayBounds(0)
-	img, err := screenshot.CaptureRect(bounds)
+	return screenshot.CaptureRect(bounds)
+}
+
+// CaptureDisplayAtCursor 截取当前鼠标光标所在显示器，同时返回图像与该显示器在虚拟桌面中的真实物理边界。
+func CaptureDisplayAtCursor() (*image.RGBA, image.Rectangle, error) {
+	bounds, err := DisplayBoundsAtCursor()
 	if err != nil {
-		return nil, err
+		return nil, image.Rectangle{}, err
 	}
-	return img, nil
+	img, err := CaptureDisplayBounds(bounds)
+	if err != nil {
+		return nil, image.Rectangle{}, err
+	}
+	return img, bounds, nil
+}
+
+// CaptureAllScreen 截取当前鼠标光标所在显示器的全屏图像。
+func CaptureAllScreen() (*image.RGBA, error) {
+	img, _, err := CaptureDisplayAtCursor()
+	return img, err
 }
 
 // CaptureImg 截取屏幕上的指定区域（支持多显示器虚拟桌面坐标）。

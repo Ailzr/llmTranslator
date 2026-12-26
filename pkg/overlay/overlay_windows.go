@@ -61,6 +61,7 @@ var (
 	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
 	procPostMessageW             = user32.NewProc("PostMessageW")
 	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
+	procSetThreadDpiAwarenessCtx = user32.NewProc("SetThreadDpiAwarenessContext")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -204,6 +205,11 @@ func newPlatformOverlay() (Window, error) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		defer close(ov.done)
+
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4，确保跨屏混合 DPI 下物理像素一一对应。
+		if procSetThreadDpiAwarenessCtx.Find() == nil {
+			procSetThreadDpiAwarenessCtx.Call(^uintptr(3))
+		}
 
 		className, err := windows.UTF16PtrFromString("llmTranslatorOverlayClass")
 		if err != nil {

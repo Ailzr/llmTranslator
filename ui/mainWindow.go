@@ -53,6 +53,7 @@ func Init() {
 		os.Exit(0)
 	}
 
+	mw.App = app.New()
 	mw.Renderer = overlay.NewRenderer()
 	ov, ovErr := overlay.New()
 	if ovErr != nil {
@@ -61,7 +62,6 @@ func Init() {
 		mw.Overlay = ov
 	}
 
-	mw.App = app.New()
 	mw.Window = mw.App.NewWindow("llmTranslator")
 	if configs.Setting.AppSetting.DefaultTray {
 		mw.Window.Hide()
