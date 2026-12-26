@@ -53,9 +53,3 @@ Windows 编译（在 Windows 环境下执行）：
 ```powershell
 go build -ldflags "-H=windowsgui" -o llmTranslator.exe .
 ```
-
-## Contributors
-
-- [Ailzr](https://github.com/Ailzr) — 项目作者与维护者
-- Antigravity — 参与 v1 Bug 修复、v2 纯多模态 LLM 双协议重构与无感覆盖层实现
-
