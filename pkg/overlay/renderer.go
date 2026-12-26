@@ -329,7 +329,6 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 	defer r.mu.Unlock()
 
 	canvasBounds := image.Rect(0, 0, w, h)
-	baseAlpha := uint8(math.Round(255 * float64(max(opts.Opacity, 0.90))))
 
 	for _, blk := range blocks {
 		text := strings.TrimSpace(blk.Text)
@@ -341,28 +340,36 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		x2 := int(math.Round(float64(blk.Box[2]) * float64(w) / 1000.0))
 		y2 := int(math.Round(float64(blk.Box[3]) * float64(h) / 1000.0))
 
-		// 仅外扩 1px 盖住原文字抗锯齿边缘，严禁向外大范围扩宽遮挡其他画面。
-		rect := image.Rect(x1-1, y1-1, x2+1, y2+1).Intersect(canvasBounds)
+		rawRect := image.Rect(x1, y1, x2, y2).Intersect(canvasBounds)
+		if rawRect.Empty() {
+			continue
+		}
+
+		// 智能收紧到文字实际墨迹并剔除漫画分镜框线；使用主色histogram避免踩边取错底色。
+		rect, sampled, isLight := RefineBubbleRect(src, rawRect)
 		if rect.Empty() {
 			continue
 		}
 
-		// 采样原图矩形边框色，浅底用深字、深底用浅字。
-		sampled, isLight := SampleRegionBackground(src, rect)
+		// 原位替换层使用 100% 不透明底色，彻底消除白底黑字漫画原文透影残影。
 		var bgCol, fgCol color.NRGBA
 		if isLight {
-			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: baseAlpha}
-			fgCol = color.NRGBA{R: 24, G: 24, B: 27, A: 255}
+			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: 255}
+			fgCol = color.NRGBA{R: 20, G: 20, B: 24, A: 255}
 		} else {
-			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: baseAlpha}
+			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: 255}
 			fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
 		}
 
-		radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))/4.0)
+		radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))*0.25)
+		if isLight {
+			// 浅色漫画气泡采用更柔和的椭圆圆角，减少方角探出气泡轮廓。
+			radius = min(18.0, float64(min(rect.Dx(), rect.Dy()))*0.32)
+		}
 		fillRoundedRect(dst, rect, radius, bgCol)
 
-		padX := clampInt(rect.Dx()/18, 2, 8)
-		padY := clampInt(rect.Dy()/18, 2, 8)
+		padX := clampInt(rect.Dx()/18, 2, 7)
+		padY := clampInt(rect.Dy()/18, 2, 7)
 		inner := image.Rect(
 			rect.Min.X+padX,
 			rect.Min.Y+padY,

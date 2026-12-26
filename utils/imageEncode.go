@@ -54,7 +54,7 @@ func PrepareImageForLLM(img image.Image, maxEdge int) (data []byte, mime string,
 		return buf.Bytes(), "image/png", w, h, nil
 	}
 
-	if err = jpeg.Encode(&buf, work, &jpeg.Options{Quality: 88}); err != nil {
+	if err = jpeg.Encode(&buf, work, &jpeg.Options{Quality: 92}); err != nil {
 		return nil, "", 0, 0, err
 	}
 	return buf.Bytes(), "image/jpeg", w, h, nil

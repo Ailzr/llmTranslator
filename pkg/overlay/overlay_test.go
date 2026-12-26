@@ -84,8 +84,8 @@ func TestRendererOutputs(t *testing.T) {
 	if replaced.RGBAAt(5, 5).A != 0 {
 		t.Fatalf("expected corner pixel outside bubble to remain transparent")
 	}
-	if replaced.RGBAAt(200, 120).A == 0 {
-		t.Fatalf("expected bubble center pixel to be filled")
+	if replaced.RGBAAt(200, 120).A != 255 {
+		t.Fatalf("expected bubble center pixel to be fully opaque (A=255), got %d", replaced.RGBAAt(200, 120).A)
 	}
 	if replaced.RGBAAt(170, 120).A != 0 || replaced.RGBAAt(235, 120).A != 0 {
 		t.Fatalf("expected narrow vertical bubble NOT to overflow horizontally onto neighboring art")
@@ -100,5 +100,43 @@ func TestRendererOutputs(t *testing.T) {
 	cols := splitVerticalColumns("一二三四五", 2)
 	if len(cols) != 3 || string(cols[0]) != "一二" || string(cols[2]) != "五" {
 		t.Fatalf("unexpected vertical column split: %+v", cols)
+	}
+}
+
+func TestRefineBubbleRect(t *testing.T) {
+	// Simulate a loose VLM box covering a white manga bubble with black top/bottom panel borders and margins.
+	comic := image.NewRGBA(image.Rect(0, 0, 120, 160))
+	draw.Draw(comic, comic.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	// Black panel borders spanning across top (y=12..14) and bottom (y=145..148)
+	draw.Draw(comic, image.Rect(0, 12, 120, 15), image.NewUniform(color.RGBA{R: 0, G: 0, B: 0, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(comic, image.Rect(0, 145, 120, 149), image.NewUniform(color.RGBA{R: 0, G: 0, B: 0, A: 255}), image.Point{}, draw.Src)
+	// Vertical text strokes in center (x=48..70, y=45..110)
+	draw.Draw(comic, image.Rect(48, 45, 56, 110), image.NewUniform(color.RGBA{R: 10, G: 10, B: 10, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(comic, image.Rect(64, 52, 71, 102), image.NewUniform(color.RGBA{R: 10, G: 10, B: 10, A: 255}), image.Point{}, draw.Src)
+
+	raw := image.Rect(10, 8, 110, 152)
+	refined, bg, isLight := RefineBubbleRect(comic, raw)
+	if !isLight || bg.R < 245 {
+		t.Fatalf("expected white dominant bubble color, got bg=%+v isLight=%v", bg, isLight)
+	}
+	if refined.Min.Y < 35 || refined.Max.Y > 120 || refined.Min.X < 38 || refined.Max.X > 82 {
+		t.Fatalf("expected box to strip borders and tighten around text ink, got %v", refined)
+	}
+	if !refined.In(raw) {
+		t.Fatalf("refined rect %v must never expand outside raw rect %v", refined, raw)
+	}
+
+	// Dark game dialogue box with light border and white text
+	game := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(game, game.Bounds(), image.NewUniform(color.RGBA{R: 22, G: 26, B: 36, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(game, image.Rect(0, 10, 200, 13), image.NewUniform(color.RGBA{R: 220, G: 210, B: 160, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(game, image.Rect(40, 38, 120, 62), image.NewUniform(color.RGBA{R: 248, G: 250, B: 252, A: 255}), image.Point{}, draw.Src)
+
+	gRefined, gBG, gLight := RefineBubbleRect(game, image.Rect(5, 5, 195, 95))
+	if gLight || gBG.R > 40 {
+		t.Fatalf("expected dark game box background, got bg=%+v isLight=%v", gBG, gLight)
+	}
+	if gRefined.Min.Y < 28 || gRefined.Max.Y > 75 || gRefined.Min.X < 30 || gRefined.Max.X > 132 {
+		t.Fatalf("expected game rect to tighten to text, got %v", gRefined)
 	}
 }
