@@ -238,3 +238,21 @@ func TestResolvePreparedOverlaps(t *testing.T) {
 		t.Fatalf("expected vertical overlap resolved, got %v and %v", vItems[0].rect, vItems[1].rect)
 	}
 }
+
+func TestRefineBubbleRectNonZeroOrigin(t *testing.T) {
+	// Simulate a sub-rect SubImage starting at (605, 155) with a white bubble & dark text at local (20..120, 20..140).
+	parent := image.NewRGBA(image.Rect(0, 0, 1200, 900))
+	draw.Draw(parent, parent.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(parent, image.Rect(655, 205, 675, 265), image.NewUniform(color.RGBA{R: 15, G: 15, B: 15, A: 255}), image.Point{}, draw.Src)
+	sub := parent.SubImage(image.Rect(605, 155, 905, 455)).(*image.RGBA)
+
+	// Left-side canvas-local rect (x=20..120, which is completely < 605) must NOT be clipped away!
+	raw := image.Rect(20, 20, 120, 140)
+	refined, bg, isLight, hasInk := RefineBubbleRect(sub, raw)
+	if !hasInk || !isLight || bg.R < 245 {
+		t.Fatalf("expected white bubble with ink on non-zero-origin SubImage, got refined=%v bg=%+v isLight=%v hasInk=%v", refined, bg, isLight, hasInk)
+	}
+	if refined.Min.X < 40 || refined.Max.X > 80 || refined.Min.Y < 40 || refined.Max.Y > 120 {
+		t.Fatalf("expected refined rect centered around local (50..70, 50..110), got %v", refined)
+	}
+}

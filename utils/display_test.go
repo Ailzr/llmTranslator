@@ -96,3 +96,21 @@ func TestWindowCaptureHelpers(t *testing.T) {
 		t.Fatalf("expected non-black pixel to clear black check")
 	}
 }
+
+func TestToRGBANormalizesSubImageOrigin(t *testing.T) {
+	parent := image.NewRGBA(image.Rect(0, 0, 1000, 800))
+	parent.Pix[(200*1000+650)*4] = 200
+	parent.Pix[(200*1000+650)*4+1] = 100
+	parent.Pix[(200*1000+650)*4+2] = 50
+	parent.Pix[(200*1000+650)*4+3] = 255
+
+	sub := parent.SubImage(image.Rect(600, 150, 900, 500))
+	norm := ToRGBA(sub)
+	if norm.Bounds() != image.Rect(0, 0, 300, 350) {
+		t.Fatalf("expected normalized bounds (0,0)-(300,350), got %v", norm.Bounds())
+	}
+	c := norm.RGBAAt(50, 50)
+	if c.R != 200 || c.G != 100 || c.B != 50 || c.A != 255 {
+		t.Fatalf("unexpected pixel at (50,50): %+v", c)
+	}
+}

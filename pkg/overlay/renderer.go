@@ -57,7 +57,7 @@ func SampleRegionBackground(src *image.RGBA, box image.Rectangle) (color.NRGBA, 
 		return color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
 	}
 	sb := src.Bounds()
-	clamped := box.Intersect(sb)
+	clamped := box.Add(sb.Min).Intersect(sb)
 	if clamped.Empty() {
 		return color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
 	}

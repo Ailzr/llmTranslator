@@ -18,18 +18,20 @@ func RefineBubbleRect(src *image.RGBA, rawRect image.Rectangle) (image.Rectangle
 	if src == nil || src.Bounds().Empty() {
 		return rawRect, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false, true
 	}
-	clamped := rawRect.Intersect(src.Bounds())
+	sb := src.Bounds()
+	origin := sb.Min
+	clamped := rawRect.Add(origin).Intersect(sb)
 	if clamped.Empty() {
 		return image.Rectangle{}, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false, false
 	}
 	if clamped.Dx() < 12 || clamped.Dy() < 12 {
-		col, isLight := SampleRegionBackground(src, clamped)
-		return clamped, col, isLight, true
+		col, isLight := SampleRegionBackground(src, rawRect)
+		return clamped.Sub(origin), col, isLight, true
 	}
 
 	bgCol, isLight := dominantInteriorColor(src, clamped)
 	trimmed, hasInk := trimRectToInk(src, clamped, bgCol)
-	return trimmed, bgCol, isLight, hasInk
+	return trimmed.Sub(origin), bgCol, isLight, hasInk
 }
 
 func dominantInteriorColor(src *image.RGBA, rect image.Rectangle) (color.NRGBA, bool) {

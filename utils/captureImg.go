@@ -121,12 +121,16 @@ func bgraToOpaqueRGBA(src, dst []byte) {
 	}
 }
 
-// ToRGBA 安全地将任意 image.Image 转为 *image.RGBA，避免类型断言 panic。
+// ToRGBA 安全地将任意 image.Image 转为起点归零 (0,0) 的独立 *image.RGBA，
+// 避免 SubImage 返回带非零 Rect.Min 的 *image.RGBA 导致下游像素坐标错位、框选区域大面积丢失或裁切。
 func ToRGBA(img image.Image) *image.RGBA {
-	if rgba, ok := img.(*image.RGBA); ok {
-		return rgba
+	if img == nil {
+		return nil
 	}
 	bounds := img.Bounds()
+	if rgba, ok := img.(*image.RGBA); ok && bounds.Min == (image.Point{}) {
+		return rgba
+	}
 	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
 	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
 	return rgba
