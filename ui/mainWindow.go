@@ -1,42 +1,67 @@
 package ui
 
 import (
+	"context"
+	"image"
+	"llmTranslator/configs"
+	"llmTranslator/logHelper"
+	"llmTranslator/pkg/llm"
+	"llmTranslator/pkg/overlay"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
-	"llmTranslator/configs"
-	"llmTranslator/utils"
-	"net"
-	"os"
 )
 
 const ipcPort = "127.0.0.1:23258"
 
 type MainWindow struct {
-	App              fyne.App     //应用程序
-	Listener         net.Listener //防止重复启动应用的监听器
-	Window           fyne.Window  //主窗口
-	TranslatorWindow fyne.Window  //翻译展示窗口
-	CaptureWindow    fyne.Window  //截图窗口
-	isTray           bool         //是否启用系统托盘
+	App              fyne.App
+	Listener         net.Listener
+	Window           fyne.Window
+	TranslatorWindow fyne.Window
+	CaptureWindow    fyne.Window
+	Overlay          overlay.Window
+	Renderer         *overlay.Renderer
+	isTray           bool
+
+	stateMu              sync.Mutex
+	lastOverlayBounds    image.Rectangle
+	lastOverlayImg       *image.RGBA
+	lastTranslationText  string
+	history              []llm.HistoryTurn
+	cancelTranslate      context.CancelFunc
+	translateSeq         uint64
+	autoWatchCancel      context.CancelFunc
+	autoWatchActive      atomic.Bool
+	translatorWinVisible atomic.Bool
+	onStateChanged       func()
 }
 
 var mw = &MainWindow{}
 
 func Init() {
-	// 优先监听 ipc 端口，避免重复启动时闪现主窗口
 	var err error
 	mw.Listener, err = net.Listen("tcp", ipcPort)
 	if err != nil {
-		// 已有实例运行，发送激活信号并退出
 		sendActivateSignal()
 		os.Exit(0)
 	}
 
-	// 新建 app 和 main window
+	mw.Renderer = overlay.NewRenderer()
+	ov, ovErr := overlay.New()
+	if ovErr != nil {
+		logHelper.Warn("初始化原生覆盖层失败，将回退至独立窗口模式: %v", ovErr)
+	} else {
+		mw.Overlay = ov
+	}
+
 	mw.App = app.New()
-	// mw.App.Settings().SetTheme(&customTheme{})
 	mw.Window = mw.App.NewWindow("llmTranslator")
 	if configs.Setting.AppSetting.DefaultTray {
 		mw.Window.Hide()
@@ -46,68 +71,69 @@ func Init() {
 		mw.isTray = false
 	}
 
-	// 设置为主窗口
 	mw.Window.SetMaster()
-
-	// 设置窗口大小和图标
-	mw.Window.Resize(fyne.NewSize(800, 600))
+	mw.Window.Resize(fyne.NewSize(860, 680))
 	mw.Window.SetIcon(resourceIconPng)
 
-	// 监听激活信号
 	go listenForActivateSignal(mw)
 
-	// 退出时清理资源
 	mw.App.Lifecycle().SetOnStopped(func() {
+		mw.stopAutoWatch()
+		mw.cancelActiveTranslation()
 		UnregisterAllHotKey()
+		if mw.Overlay != nil {
+			mw.Overlay.Close()
+		}
 		if mw.Listener != nil {
 			_ = mw.Listener.Close()
 		}
-		_ = utils.StopDangoOCR()
 	})
 
-	//设置内容
 	tabs := container.NewAppTabs(
 		container.NewTabItem(
 			"主页",
-			container.NewVBox(
-				widget.NewLabel("主页"),
-				createHomeForm(),
+			container.NewVScroll(
+				container.NewVBox(
+					widget.NewLabelWithStyle("主页", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					createHomeForm(),
+				),
 			),
 		),
 		container.NewTabItem(
-			"OCR",
-			container.NewVBox(
-				widget.NewLabel("OCR设置"),
-				createOCRForm(),
-			),
-		),
-		container.NewTabItem(
-			"LLM",
-			container.NewVBox(
-				widget.NewLabel("LLM设置"),
-				createLLMForm(),
+			"模型与接口",
+			container.NewVScroll(
+				container.NewVBox(
+					widget.NewLabelWithStyle("模型与接口配置 (OpenAI / Anthropic)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					createLLMForm(),
+				),
 			),
 		),
 		container.NewTabItem(
 			"应用设置",
-			container.NewVBox(
-				widget.NewLabel("应用设置"),
-				createAppSettingForm(),
+			container.NewVScroll(
+				container.NewVBox(
+					widget.NewLabelWithStyle("应用与无感覆盖层设置", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					createAppSettingForm(),
+				),
 			),
 		),
 	)
-
 	tabs.SetTabLocation(container.TabLocationLeading)
 
 	mw.Window.SetContent(tabs)
-
 	mw.CreateShowWindow()
-
-	//允许系统托盘
 	startTray(mw)
-
-	//添加热键
 	RegisterAllHotKey()
+	mw.notifyStateChanged()
+}
+
+func (mw *MainWindow) notifyStateChanged() {
+	mw.stateMu.Lock()
+	cb := mw.onStateChanged
+	mw.stateMu.Unlock()
+	if cb != nil {
+		fyne.Do(cb)
+	}
 }
 
 func GetMainWindow() *MainWindow {

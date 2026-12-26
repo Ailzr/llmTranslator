@@ -1,0 +1,561 @@
+package overlay
+
+import (
+	"golang.org/x/image/font"
+	"golang.org/x/image/math/fixed"
+	"image"
+	"image/color"
+	"llmTranslator/pkg/llm"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"unicode"
+)
+
+// RenderOptions 控制覆盖层透明度、字体缩放与自定义字体路径。
+type RenderOptions struct {
+	Opacity   float32
+	FontScale float32
+	FontPath  string
+}
+
+func normalizeRenderOpts(opts RenderOptions) RenderOptions {
+	if opts.Opacity <= 0 {
+		opts.Opacity = 0.92
+	} else if opts.Opacity < 0.5 {
+		opts.Opacity = 0.5
+	} else if opts.Opacity > 1.0 {
+		opts.Opacity = 1.0
+	}
+	if opts.FontScale <= 0 {
+		opts.FontScale = 1.0
+	} else if opts.FontScale < 0.7 {
+		opts.FontScale = 0.7
+	} else if opts.FontScale > 1.6 {
+		opts.FontScale = 1.6
+	}
+	return opts
+}
+
+// Renderer 将原位译文块、字幕 HUD 或状态角标绘制到透明 *image.RGBA 图层。
+type Renderer struct {
+	mu    sync.Mutex
+	fonts *FontCache
+}
+
+func NewRenderer() *Renderer {
+	return &Renderer{
+		fonts: NewFontCache(),
+	}
+}
+
+// SampleRegionBackground 采样矩形四周 2px 边框像素的中值颜色，用于漫画白底气泡与游戏深色框自适应配色。
+// 返回颜色及是否为浅色背景（L >= 140）。
+func SampleRegionBackground(src *image.RGBA, box image.Rectangle) (color.NRGBA, bool) {
+	if src == nil || src.Bounds().Empty() {
+		return color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
+	}
+	sb := src.Bounds()
+	clamped := box.Intersect(sb)
+	if clamped.Empty() {
+		return color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
+	}
+
+	var rs, gs, bs []int
+	addPx := func(x, y int) {
+		if x < sb.Min.X || x >= sb.Max.X || y < sb.Min.Y || y >= sb.Max.Y {
+			return
+		}
+		c := src.RGBAAt(x, y)
+		rs = append(rs, int(c.R))
+		gs = append(gs, int(c.G))
+		bs = append(bs, int(c.B))
+	}
+
+	stepX := max(1, clamped.Dx()/24)
+	stepY := max(1, clamped.Dy()/24)
+
+	for ring := 0; ring < 2; ring++ {
+		top := clamped.Min.Y + ring
+		bot := clamped.Max.Y - 1 - ring
+		left := clamped.Min.X + ring
+		right := clamped.Max.X - 1 - ring
+		if top > bot || left > right {
+			break
+		}
+		for x := left; x <= right; x += stepX {
+			addPx(x, top)
+			if bot != top {
+				addPx(x, bot)
+			}
+		}
+		for y := top + stepY; y < bot; y += stepY {
+			addPx(left, y)
+			if right != left {
+				addPx(right, y)
+			}
+		}
+	}
+
+	if len(rs) == 0 {
+		return color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
+	}
+	sort.Ints(rs)
+	sort.Ints(gs)
+	sort.Ints(bs)
+	mid := len(rs) / 2
+	col := color.NRGBA{
+		R: uint8(rs[mid]),
+		G: uint8(gs[mid]),
+		B: uint8(bs[mid]),
+		A: 255,
+	}
+	lum := 0.299*float64(col.R) + 0.587*float64(col.G) + 0.114*float64(col.B)
+	return col, lum >= 140
+}
+
+func isLeadingForbiddenPunct(r rune) bool {
+	switch r {
+	case '，', '。', '！', '？', '、', '；', '：', '”', '’', '）', '】', '》', '』', '」', '…', '—', '.', ',', '!', '?', ';', ':', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+// WrapText 根据指定字体与最大像素宽度对文本自动换行，兼顾 CJK 按字换行与短英文单词完整性。
+func WrapText(face font.Face, text string, maxWidth int) []string {
+	if text == "" {
+		return nil
+	}
+	if maxWidth <= 10 {
+		maxWidth = 10
+	}
+	maxW := fixed.I(maxWidth)
+	var lines []string
+
+	paragraphs := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for _, para := range paragraphs {
+		if para == "" {
+			lines = append(lines, "")
+			continue
+		}
+		tokens := tokenizeForWrap(para)
+		var cur strings.Builder
+		var curW fixed.Int26_6
+
+		for _, tok := range tokens {
+			tokW := font.MeasureString(face, tok)
+			if cur.Len() > 0 && curW+tokW > maxW {
+				// 尽量避免行首标点：若只是单个标点，允许轻微挤在本行末尾。
+				tr := []rune(tok)
+				if len(tr) == 1 && isLeadingForbiddenPunct(tr[0]) && curW+tokW <= maxW+fixed.I(16) {
+					cur.WriteString(tok)
+					curW += tokW
+					continue
+				}
+				lines = append(lines, strings.TrimRight(cur.String(), " "))
+				cur.Reset()
+				curW = 0
+				tok = strings.TrimLeft(tok, " ")
+				if tok == "" {
+					continue
+				}
+				tokW = font.MeasureString(face, tok)
+			}
+
+			// 若单个长英文词超过行宽，则按字符强制拆分。
+			if cur.Len() == 0 && tokW > maxW && len([]rune(tok)) > 1 {
+				for _, r := range tok {
+					rs := string(r)
+					rw := font.MeasureString(face, rs)
+					if cur.Len() > 0 && curW+rw > maxW {
+						lines = append(lines, cur.String())
+						cur.Reset()
+						curW = 0
+					}
+					cur.WriteRune(r)
+					curW += rw
+				}
+				continue
+			}
+
+			cur.WriteString(tok)
+			curW += tokW
+		}
+		if cur.Len() > 0 {
+			lines = append(lines, strings.TrimRight(cur.String(), " "))
+		}
+	}
+	return lines
+}
+
+func tokenizeForWrap(s string) []string {
+	var tokens []string
+	var asciiBuf strings.Builder
+	flushASCII := func() {
+		if asciiBuf.Len() > 0 {
+			tokens = append(tokens, asciiBuf.String())
+			asciiBuf.Reset()
+		}
+	}
+
+	for _, r := range s {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '-') {
+			asciiBuf.WriteRune(r)
+			continue
+		}
+		flushASCII()
+		tokens = append(tokens, string(r))
+	}
+	flushASCII()
+	return tokens
+}
+
+// RenderStatusPill 在透明 w×h 画布的右上角绘制紧凑半透明状态提示胶囊（如“翻译中...”）。
+func (r *Renderer) RenderStatusPill(w, h int, label string, opts RenderOptions) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	opts = normalizeRenderOpts(opts)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if strings.TrimSpace(label) == "" {
+		return dst
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	fontSize := max(12, int(math.Round(14*float64(opts.FontScale))))
+	face := r.fonts.FaceForSize(fontSize, opts.FontPath)
+	tw := font.MeasureString(face, label).Ceil()
+	metrics := face.Metrics()
+	ascent := metrics.Ascent.Ceil()
+	descent := metrics.Descent.Ceil()
+
+	padX, padY := 12, 6
+	pillW := min(w-8, tw+padX*2)
+	pillH := min(h-8, ascent+descent+padY*2)
+	if pillW < 24 || pillH < 18 {
+		return dst
+	}
+
+	margin := 8
+	x2 := w - margin
+	y1 := margin
+	x1 := max(margin, x2-pillW)
+	y2 := min(h-margin, y1+pillH)
+	rect := image.Rect(x1, y1, x2, y2)
+
+	bg := color.NRGBA{R: 18, G: 20, B: 26, A: 210}
+	fillRoundedRect(dst, rect, float64(pillH)/2.0, bg)
+
+	textCol := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
+	drawSingleLineCentered(dst, rect, face, label, textCol)
+	return dst
+}
+
+// RenderSubtitleHUD 在对话框区域绘制圆角半透明深色字幕卡，适合游戏对话框/字幕流式覆盖。
+func (r *Renderer) RenderSubtitleHUD(w, h int, src *image.RGBA, text string, opts RenderOptions) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	opts = normalizeRenderOpts(opts)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return dst
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	cardRect := image.Rect(0, 0, w, h)
+	alpha := uint8(math.Round(255 * float64(opts.Opacity)))
+	bg := color.NRGBA{R: 16, G: 18, B: 24, A: alpha}
+	radius := min(16.0, float64(min(w, h))/6.0)
+	fillRoundedRect(dst, cardRect, radius, bg)
+
+	// 轻微边框增加在亮色背景下的层次感
+	border := color.NRGBA{R: 255, G: 255, B: 255, A: uint8(min(70, int(alpha)/4))}
+	strokeRoundedRect(dst, cardRect, radius, 1.0, border)
+
+	padX := clampInt(w/28, 12, 24)
+	padY := clampInt(h/18, 8, 18)
+	inner := image.Rect(padX, padY, max(padX+10, w-padX), max(padY+10, h-padY))
+
+	textCol := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
+	if _, isLight := SampleRegionBackground(src, cardRect); isLight && opts.Opacity < 0.72 {
+		// 透明度较低且原图偏亮时增强遮罩以保证可读性
+		fillRoundedRect(dst, cardRect, radius, color.NRGBA{R: 16, G: 18, B: 24, A: 190})
+	}
+
+	maxSize := max(14, int(math.Round(float64(clampInt(h/5, 16, 28))*float64(opts.FontScale))))
+	minSize := 12
+	face, lines, lineH := r.fitTextInBox(trimmed, inner.Dx(), inner.Dy(), minSize, maxSize, opts.FontPath)
+	drawLinesCentered(dst, inner, face, lines, lineH, textCol)
+	return dst
+}
+
+// RenderInPlaceBlocks 在完全透明的 w×h 画布上按各气泡/文本框坐标采样底色并原位重绘译文。
+func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.RegionBlock, opts RenderOptions) *image.RGBA {
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	opts = normalizeRenderOpts(opts)
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	if len(blocks) == 0 {
+		return dst
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	canvasBounds := image.Rect(0, 0, w, h)
+	baseAlpha := uint8(math.Round(255 * float64(max(opts.Opacity, 0.88))))
+
+	for _, blk := range blocks {
+		text := strings.TrimSpace(blk.Text)
+		if text == "" {
+			continue
+		}
+		x1 := int(math.Round(float64(blk.Box[0]) * float64(w) / 1000.0))
+		y1 := int(math.Round(float64(blk.Box[1]) * float64(h) / 1000.0))
+		x2 := int(math.Round(float64(blk.Box[2]) * float64(w) / 1000.0))
+		y2 := int(math.Round(float64(blk.Box[3]) * float64(h) / 1000.0))
+
+		// 外扩 4px 以完全盖住原文字边缘/抗锯齿
+		rect := image.Rect(x1-4, y1-4, x2+4, y2+4).Intersect(canvasBounds)
+		if rect.Empty() {
+			continue
+		}
+
+		// 对狭长的日漫竖排气泡适度围绕中心横向拓宽，方便横排中文舒适阅读。
+		bw, bh := rect.Dx(), rect.Dy()
+		if bw < 110 && float64(bh) > float64(bw)*1.3 && len([]rune(text)) > 4 {
+			targetW := min(canvasBounds.Dx(), max(bw, min(220, int(float64(bh)*0.85))))
+			cx := (rect.Min.X + rect.Max.X) / 2
+			nx1 := max(0, cx-targetW/2)
+			nx2 := nx1 + targetW
+			if nx2 > canvasBounds.Max.X {
+				nx2 = canvasBounds.Max.X
+				nx1 = max(0, nx2-targetW)
+			}
+			rect.Min.X, rect.Max.X = nx1, nx2
+		}
+
+		// 采样原图矩形边框色，浅底用深字、深底用浅字。
+		sampled, isLight := SampleRegionBackground(src, rect)
+		var bgCol, fgCol color.NRGBA
+		if isLight {
+			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: baseAlpha}
+			fgCol = color.NRGBA{R: 24, G: 24, B: 27, A: 255}
+		} else {
+			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: baseAlpha}
+			fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
+		}
+
+		radius := min(12.0, float64(min(rect.Dx(), rect.Dy()))/4.0)
+		fillRoundedRect(dst, rect, radius, bgCol)
+
+		padX := clampInt(rect.Dx()/16, 4, 12)
+		padY := clampInt(rect.Dy()/16, 3, 10)
+		inner := image.Rect(rect.Min.X+padX, rect.Min.Y+padY, max(rect.Min.X+padX+8, rect.Max.X-padX), max(rect.Min.Y+padY+8, rect.Max.Y-padY))
+
+		maxSize := max(12, int(math.Round(float64(clampInt(min(inner.Dx(), inner.Dy()), 16, 34))*float64(opts.FontScale))))
+		if maxSize > 36 {
+			maxSize = 36
+		}
+		face, lines, lineH := r.fitTextInBox(text, inner.Dx(), inner.Dy(), 10, maxSize, opts.FontPath)
+		drawLinesCentered(dst, inner, face, lines, lineH, fgCol)
+	}
+
+	return dst
+}
+
+func (r *Renderer) fitTextInBox(text string, boxW, boxH, minSize, maxSize int, fontPath string) (font.Face, []string, int) {
+	if maxSize < minSize {
+		maxSize = minSize
+	}
+	var lastFace font.Face
+	var lastLines []string
+	var lastLineH int
+
+	for size := maxSize; size >= minSize; size-- {
+		face := r.fonts.FaceForSize(size, fontPath)
+		lines := WrapText(face, text, boxW)
+		metrics := face.Metrics()
+		lineH := int(math.Round(float64(metrics.Ascent.Ceil()+metrics.Descent.Ceil()) * 1.18))
+		if lineH < size+2 {
+			lineH = size + 2
+		}
+		totalH := len(lines) * lineH
+		lastFace, lastLines, lastLineH = face, lines, lineH
+		if totalH <= boxH || size == minSize {
+			return face, lines, lineH
+		}
+	}
+	return lastFace, lastLines, lastLineH
+}
+
+func drawSingleLineCentered(dst *image.RGBA, rect image.Rectangle, face font.Face, text string, col color.NRGBA) {
+	tw := font.MeasureString(face, text).Ceil()
+	metrics := face.Metrics()
+	ascent := metrics.Ascent.Ceil()
+	descent := metrics.Descent.Ceil()
+	x := rect.Min.X + (rect.Dx()-tw)/2
+	y := rect.Min.Y + (rect.Dy()-(ascent+descent))/2 + ascent
+	d := &font.Drawer{
+		Dst:  dst,
+		Src:  image.NewUniform(col),
+		Face: face,
+		Dot:  fixed.P(x, y),
+	}
+	d.DrawString(text)
+}
+
+func drawLinesCentered(dst *image.RGBA, rect image.Rectangle, face font.Face, lines []string, lineH int, col color.NRGBA) {
+	if len(lines) == 0 {
+		return
+	}
+	metrics := face.Metrics()
+	ascent := metrics.Ascent.Ceil()
+	totalH := len(lines) * lineH
+	startY := rect.Min.Y + (rect.Dy()-totalH)/2 + ascent
+	if startY < rect.Min.Y+ascent {
+		startY = rect.Min.Y + ascent
+	}
+
+	d := &font.Drawer{
+		Dst:  dst,
+		Src:  image.NewUniform(col),
+		Face: face,
+	}
+	for i, line := range lines {
+		y := startY + i*lineH
+		if y-ascent > rect.Max.Y {
+			break
+		}
+		lw := font.MeasureString(face, line).Ceil()
+		x := rect.Min.X + max(0, (rect.Dx()-lw)/2)
+		d.Dot = fixed.P(x, y)
+		d.DrawString(line)
+	}
+}
+
+func roundedRectSDF(px, py, x1, y1, x2, y2, radius float64) float64 {
+	cx := (x1 + x2) * 0.5
+	cy := (y1 + y2) * 0.5
+	hx := (x2-x1)*0.5 - radius
+	hy := (y2-y1)*0.5 - radius
+	if hx < 0 {
+		hx = 0
+	}
+	if hy < 0 {
+		hy = 0
+	}
+	dx := math.Abs(px-cx) - hx
+	dy := math.Abs(py-cy) - hy
+	ox := math.Max(dx, 0)
+	oy := math.Max(dy, 0)
+	return math.Hypot(ox, oy) + math.Min(math.Max(dx, dy), 0) - radius
+}
+
+func fillRoundedRect(dst *image.RGBA, rect image.Rectangle, radius float64, c color.NRGBA) {
+	r := rect.Intersect(dst.Bounds())
+	if r.Empty() {
+		return
+	}
+	maxR := float64(min(r.Dx(), r.Dy())) * 0.5
+	if radius > maxR {
+		radius = maxR
+	}
+	if radius < 0 {
+		radius = 0
+	}
+
+	x1, y1 := float64(r.Min.X), float64(r.Min.Y)
+	x2, y2 := float64(r.Max.X), float64(r.Max.Y)
+	baseA := float64(c.A) / 255.0
+
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			dist := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, x1, y1, x2, y2, radius)
+			cov := 0.5 - dist
+			if cov <= 0 {
+				continue
+			}
+			if cov > 1 {
+				cov = 1
+			}
+			srcA := baseA * cov
+			blendPremulPixel(dst, x, y, c.R, c.G, c.B, srcA)
+		}
+	}
+}
+
+func strokeRoundedRect(dst *image.RGBA, rect image.Rectangle, radius, width float64, c color.NRGBA) {
+	r := rect.Intersect(dst.Bounds())
+	if r.Empty() || width <= 0 {
+		return
+	}
+	maxR := float64(min(r.Dx(), r.Dy())) * 0.5
+	if radius > maxR {
+		radius = maxR
+	}
+	x1, y1 := float64(r.Min.X), float64(r.Min.Y)
+	x2, y2 := float64(r.Max.X), float64(r.Max.Y)
+	baseA := float64(c.A) / 255.0
+
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			dist := roundedRectSDF(float64(x)+0.5, float64(y)+0.5, x1, y1, x2, y2, radius)
+			if dist > 0.5 || dist < -width-0.5 {
+				continue
+			}
+			edge := math.Min(0.5-dist, dist+width+0.5)
+			if edge <= 0 {
+				continue
+			}
+			if edge > 1 {
+				edge = 1
+			}
+			blendPremulPixel(dst, x, y, c.R, c.G, c.B, baseA*edge)
+		}
+	}
+}
+
+func blendPremulPixel(dst *image.RGBA, x, y int, r, g, b uint8, srcA float64) {
+	if srcA <= 0 {
+		return
+	}
+	if srcA > 1 {
+		srcA = 1
+	}
+	off := dst.PixOffset(x, y)
+	invA := 1.0 - srcA
+
+	sr := float64(r) * srcA
+	sg := float64(g) * srcA
+	sb := float64(b) * srcA
+
+	dr := sr + float64(dst.Pix[off])*invA
+	dg := sg + float64(dst.Pix[off+1])*invA
+	db := sb + float64(dst.Pix[off+2])*invA
+	da := srcA*255.0 + float64(dst.Pix[off+3])*invA
+
+	dst.Pix[off] = uint8(math.Min(255, math.Round(dr)))
+	dst.Pix[off+1] = uint8(math.Min(255, math.Round(dg)))
+	dst.Pix[off+2] = uint8(math.Min(255, math.Round(db)))
+	dst.Pix[off+3] = uint8(math.Min(255, math.Round(da)))
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

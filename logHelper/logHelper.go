@@ -20,13 +20,6 @@ const (
 
 var logMu sync.Mutex
 
-func init() {
-	// 创建logs文件夹
-	if err := os.MkdirAll("logs", 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "创建logs文件夹失败: %v\n", err)
-	}
-}
-
 func formatMessage(log string, a ...any) string {
 	if len(a) == 0 {
 		return log

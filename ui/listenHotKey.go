@@ -1,16 +1,18 @@
 package ui
 
 import (
-	"golang.design/x/hotkey"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
-	"sync/atomic"
+
+	"golang.design/x/hotkey"
 )
 
 const (
 	TranslateHotKey             = "translate"
 	CaptureHotKey               = "capture"
 	CaptureTranslateHotKey      = "translate_capture"
+	ToggleOverlayHotKey         = "toggle_overlay"
+	ToggleAutoWatchHotKey       = "toggle_auto_watch"
 	CaptureImgToClipboardHotKey = "capture_clipboard"
 )
 
@@ -18,101 +20,28 @@ var (
 	translateHotKey        *hotkey.Hotkey
 	captureHotKey          *hotkey.Hotkey
 	captureTranslateHotKey *hotkey.Hotkey
+	toggleOverlayHotKey    *hotkey.Hotkey
+	toggleAutoWatchHotKey  *hotkey.Hotkey
 	captureImgToClipboard  *hotkey.Hotkey
-	translateBusy          atomic.Bool
 )
 
-func AddTranslateHotKey() {
-	tHotKey := configs.Setting.HotKey.Translate
-	modKeys, key, err := ParseHotKey(tHotKey)
+func registerHotKey(name, combo string, target **hotkey.Hotkey, onPress func()) {
+	modKeys, key, err := ParseHotKey(combo)
 	if err != nil {
-		translateHotKey = nil
-		logHelper.Error("解析热键失败: %v", err)
+		*target = nil
+		logHelper.Error("解析%s热键(%s)失败: %v", name, combo, err)
 		return
 	}
 	hk := hotkey.New(modKeys, key)
 	if err = hk.Register(); err != nil {
-		translateHotKey = nil
-		logHelper.Error("注册热键失败: %v", err)
+		*target = nil
+		logHelper.Error("注册%s热键(%s)失败: %v", name, combo, err)
 		return
 	}
-	translateHotKey = hk
+	*target = hk
 	go func() {
 		for range hk.Keydown() {
-			if !translateBusy.CompareAndSwap(false, true) {
-				continue
-			}
-			ok := hideWindowCapture()
-			if ok {
-				mw.translateSync()
-			}
-			translateBusy.Store(false)
-		}
-	}()
-}
-
-func AddCaptureRectangleHotKey() {
-	cHotKey := configs.Setting.HotKey.Capture
-	modKeys, key, err := ParseHotKey(cHotKey)
-	if err != nil {
-		captureHotKey = nil
-		logHelper.Error("解析热键失败: %v", err)
-		return
-	}
-	hk := hotkey.New(modKeys, key)
-	if err = hk.Register(); err != nil {
-		captureHotKey = nil
-		logHelper.Error("注册热键失败: %v", err)
-		return
-	}
-	captureHotKey = hk
-	go func() {
-		for range hk.Keydown() {
-			mw.CaptureAndSaveSelection()
-		}
-	}()
-}
-
-func AddCaptureTranslateHotKey() {
-	ctHotKey := configs.Setting.HotKey.CaptureTranslate
-	modKeys, key, err := ParseHotKey(ctHotKey)
-	if err != nil {
-		captureTranslateHotKey = nil
-		logHelper.Error("解析热键失败: %v", err)
-		return
-	}
-	hk := hotkey.New(modKeys, key)
-	if err = hk.Register(); err != nil {
-		captureTranslateHotKey = nil
-		logHelper.Error("注册热键失败: %v", err)
-		return
-	}
-	captureTranslateHotKey = hk
-	go func() {
-		for range hk.Keydown() {
-			mw.CaptureAndTranslate()
-		}
-	}()
-}
-
-func AddCaptureImgToClipboardHotKey() {
-	citcHotKey := configs.Setting.HotKey.CaptureToClipboard
-	modKeys, key, err := ParseHotKey(citcHotKey)
-	if err != nil {
-		captureImgToClipboard = nil
-		logHelper.Error("解析热键失败: %v", err)
-		return
-	}
-	hk := hotkey.New(modKeys, key)
-	if err = hk.Register(); err != nil {
-		captureImgToClipboard = nil
-		logHelper.Error("注册热键失败: %v", err)
-		return
-	}
-	captureImgToClipboard = hk
-	go func() {
-		for range hk.Keydown() {
-			mw.CaptureToClipboard()
+			onPress()
 		}
 	}()
 }
@@ -135,6 +64,10 @@ func UnregisterHotKey(closeKey string) {
 		unregisterIfSet(&captureHotKey)
 	case CaptureTranslateHotKey:
 		unregisterIfSet(&captureTranslateHotKey)
+	case ToggleOverlayHotKey:
+		unregisterIfSet(&toggleOverlayHotKey)
+	case ToggleAutoWatchHotKey:
+		unregisterIfSet(&toggleAutoWatchHotKey)
 	case CaptureImgToClipboardHotKey:
 		unregisterIfSet(&captureImgToClipboard)
 	}
@@ -144,12 +77,29 @@ func UnregisterAllHotKey() {
 	UnregisterHotKey(TranslateHotKey)
 	UnregisterHotKey(CaptureHotKey)
 	UnregisterHotKey(CaptureTranslateHotKey)
+	UnregisterHotKey(ToggleOverlayHotKey)
+	UnregisterHotKey(ToggleAutoWatchHotKey)
 	UnregisterHotKey(CaptureImgToClipboardHotKey)
 }
 
 func RegisterAllHotKey() {
-	AddTranslateHotKey()
-	AddCaptureRectangleHotKey()
-	AddCaptureTranslateHotKey()
-	AddCaptureImgToClipboardHotKey()
+	hk := configs.Setting.HotKey
+	registerHotKey("固定选区翻译", hk.Translate, &translateHotKey, func() {
+		mw.TranslateFixedRegion()
+	})
+	registerHotKey("选区设置", hk.Capture, &captureHotKey, func() {
+		mw.CaptureAndSaveSelection()
+	})
+	registerHotKey("自由截图翻译", hk.CaptureTranslate, &captureTranslateHotKey, func() {
+		mw.CaptureAndTranslate()
+	})
+	registerHotKey("显示/隐藏覆盖层", hk.ToggleOverlay, &toggleOverlayHotKey, func() {
+		mw.ToggleOverlay()
+	})
+	registerHotKey("开关自动监测", hk.ToggleAutoWatch, &toggleAutoWatchHotKey, func() {
+		mw.ToggleAutoWatch()
+	})
+	registerHotKey("截图复制到剪贴板", hk.CaptureToClipboard, &captureImgToClipboard, func() {
+		mw.CaptureToClipboard()
+	})
 }

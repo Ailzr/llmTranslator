@@ -2,77 +2,353 @@ package configs
 
 import (
 	"encoding/json"
-	"github.com/go-viper/mapstructure/v2"
-	"github.com/spf13/viper"
+	"fmt"
+	"llmTranslator/langMap"
 	"llmTranslator/logHelper"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
+)
+
+const (
+	DisplayModeOverlayReplace  = "overlay_replace"
+	DisplayModeOverlaySubtitle = "overlay_subtitle"
+	DisplayModeWindow          = "window"
+
+	ProtocolOpenAI    = "openai"
+	ProtocolAnthropic = "anthropic"
+
+	CurrentConfigVersion = "2.0.0"
 )
 
 var (
-	configMu       sync.Mutex
+	configMu       sync.RWMutex
 	configFilePath = filepath.Join("configs", "setting.json")
 )
 
 type Config struct {
-	Capture    Capture    `json:"capture" mapstructure:"capture"`
-	LLM        LLM        `json:"llm" mapstructure:"llm"`
-	OCR        OCR        `json:"ocr" mapstructure:"ocr"`
-	UI         UI         `json:"ui" mapstructure:"ui"`
-	HotKey     HotKey     `json:"hotkey" mapstructure:"hotkey"`
-	AppSetting AppSetting `json:"app_setting" mapstructure:"app_setting"`
-	Version    string     `json:"version" mapstructure:"version"`
+	Capture    Capture    `json:"capture"`
+	LLM        LLM        `json:"llm"`
+	UI         UI         `json:"ui"`
+	HotKey     HotKey     `json:"hotkey"`
+	AppSetting AppSetting `json:"app_setting"`
+	Version    string     `json:"version"`
 }
 
 type Capture struct {
-	StartX int `json:"start_x" mapstructure:"start_x"`
-	StartY int `json:"start_y" mapstructure:"start_y"`
-	EndX   int `json:"end_x" mapstructure:"end_x"`
-	EndY   int `json:"end_y" mapstructure:"end_y"`
+	StartX int `json:"start_x"`
+	StartY int `json:"start_y"`
+	EndX   int `json:"end_x"`
+	EndY   int `json:"end_y"`
+}
+
+type LLMProfile struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Protocol string `json:"protocol"`
+	BaseURL  string `json:"base_url"`
+	APIKey   string `json:"api_key"`
+	Model    string `json:"model"`
 }
 
 type LLM struct {
-	BaseUrl         map[string]string `json:"base_url" mapstructure:"base_url"`
-	MaxResponseTime int               `json:"max_response_time" mapstructure:"max_response_time"`
-	MaxTokens       int               `json:"max_tokens" mapstructure:"max_tokens"`
-	Model           string            `json:"model" mapstructure:"model"`
-	Provider        string            `json:"provider" mapstructure:"provider"`
-	Support         []string          `json:"support" mapstructure:"support"`
-	Temperature     float32           `json:"temperature" mapstructure:"temperature"`
-	Prompt          string            `json:"prompt" mapstructure:"prompt"`
-}
-
-type OCR struct {
-	BaseUrl  map[string]string `json:"base_url" mapstructure:"base_url"`
-	Provider string            `json:"provider" mapstructure:"provider"`
-	Lang     string            `json:"lang" mapstructure:"lang"`
-	Baidu    Baidu             `json:"baidu" mapstructure:"baidu"`
+	ActiveProfileID string       `json:"active_profile_id"`
+	Profiles        []LLMProfile `json:"profiles"`
+	MaxResponseTime int          `json:"max_response_time"`
+	MaxTokens       int          `json:"max_tokens"`
+	Temperature     float32      `json:"temperature"`
+	SystemPrompt    string       `json:"system_prompt"`
+	ContextTurns    int          `json:"context_turns"`
+	MaxImageEdge    int          `json:"max_image_edge"`
 }
 
 type UI struct {
-	Theme string `json:"theme" mapstructure:"theme"`
+	Theme string `json:"theme"`
 }
 
 type HotKey struct {
-	Translate          string `json:"translate" mapstructure:"translate"`
-	Capture            string `json:"capture" mapstructure:"capture"`
-	CaptureTranslate   string `json:"capture_translate" mapstructure:"capture_translate"`
-	CaptureToClipboard string `json:"capture_to_clipboard" mapstructure:"capture_to_clipboard"`
-}
-
-type Baidu struct {
-	AccessToken  string    `json:"access_token" mapstructure:"access_token"`
-	GenerateTime time.Time `json:"generate_time" mapstructure:"generate_time"`
-	APIKey       string    `json:"api_key" mapstructure:"api_key"`
-	APISecret    string    `json:"api_secret" mapstructure:"api_secret"`
+	Translate          string `json:"translate"`
+	Capture            string `json:"capture"`
+	CaptureTranslate   string `json:"capture_translate"`
+	ToggleOverlay      string `json:"toggle_overlay"`
+	ToggleAutoWatch    string `json:"toggle_auto_watch"`
+	CaptureToClipboard string `json:"capture_to_clipboard"`
 }
 
 type AppSetting struct {
-	DefaultTray bool   `json:"default_tray" mapstructure:"default_tray"`
-	ShowRawText bool   `json:"show_raw_text" mapstructure:"show_raw_text"`
-	TargetLang  string `json:"target_lang" mapstructure:"target_lang"`
+	DefaultTray    bool    `json:"default_tray"`
+	ShowRawText    bool    `json:"show_raw_text"`
+	SourceLang     string  `json:"source_lang"`
+	TargetLang     string  `json:"target_lang"`
+	DisplayMode    string  `json:"display_mode"`
+	OverlayOpacity float32 `json:"overlay_opacity"`
+	FontPath       string  `json:"font_path"`
+	FontScale      float32 `json:"font_scale"`
+	AutoWatchMs    int     `json:"auto_watch_ms"`
+}
+
+// DefaultProfiles 返回内置的 Strata、DeepSeek、阿里云百炼与自定义双协议预设。
+func DefaultProfiles() []LLMProfile {
+	return []LLMProfile{
+		{
+			ID:       "strata-local",
+			Name:     "Strata 本地 (OpenAI)",
+			Protocol: ProtocolOpenAI,
+			BaseURL:  "http://127.0.0.1:8080/v1",
+			APIKey:   "",
+			Model:    "strata",
+		},
+		{
+			ID:       "deepseek-openai",
+			Name:     "DeepSeek 官方 (OpenAI)",
+			Protocol: ProtocolOpenAI,
+			BaseURL:  "https://api.deepseek.com",
+			APIKey:   "",
+			Model:    "deepseek-flash",
+		},
+		{
+			ID:       "deepseek-anthropic",
+			Name:     "DeepSeek 官方 (Anthropic)",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  "https://api.deepseek.com/anthropic",
+			APIKey:   "",
+			Model:    "deepseek-flash",
+		},
+		{
+			ID:       "bailian-openai",
+			Name:     "阿里云百炼 (OpenAI)",
+			Protocol: ProtocolOpenAI,
+			BaseURL:  "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			APIKey:   "",
+			Model:    "qwen3-vl-plus",
+		},
+		{
+			ID:       "bailian-anthropic",
+			Name:     "阿里云百炼 (Anthropic)",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  "https://dashscope.aliyuncs.com/apps/anthropic",
+			APIKey:   "",
+			Model:    "qwen3-vl-plus",
+		},
+		{
+			ID:       "openai-custom",
+			Name:     "OpenAI 兼容自定义",
+			Protocol: ProtocolOpenAI,
+			BaseURL:  "https://api.openai.com/v1",
+			APIKey:   "",
+			Model:    "gpt-4o-mini",
+		},
+		{
+			ID:       "anthropic-custom",
+			Name:     "Anthropic 兼容自定义",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  "https://api.anthropic.com",
+			APIKey:   "",
+			Model:    "claude-sonnet-4-5",
+		},
+	}
+}
+
+// DefaultConfig 返回全新的默认配置副本。
+func DefaultConfig() Config {
+	return Config{
+		Capture: Capture{
+			StartX: 0,
+			StartY: 0,
+			EndX:   0,
+			EndY:   0,
+		},
+		LLM: LLM{
+			ActiveProfileID: "strata-local",
+			Profiles:        DefaultProfiles(),
+			MaxResponseTime: 60,
+			MaxTokens:       2048,
+			Temperature:     0.2,
+			SystemPrompt:    "",
+			ContextTurns:    3,
+			MaxImageEdge:    1600,
+		},
+		UI: UI{
+			Theme: "dark",
+		},
+		HotKey: HotKey{
+			Translate:          "Ctrl+Shift+T",
+			Capture:            "Ctrl+Shift+O",
+			CaptureTranslate:   "Ctrl+Shift+P",
+			ToggleOverlay:      "Ctrl+Shift+H",
+			ToggleAutoWatch:    "Ctrl+Shift+A",
+			CaptureToClipboard: "Ctrl+Shift+Q",
+		},
+		AppSetting: AppSetting{
+			DefaultTray:    false,
+			ShowRawText:    false,
+			SourceLang:     "auto",
+			TargetLang:     "zh-CN",
+			DisplayMode:    DisplayModeOverlayReplace,
+			OverlayOpacity: 0.92,
+			FontPath:       "",
+			FontScale:      1.0,
+			AutoWatchMs:    400,
+		},
+		Version: CurrentConfigVersion,
+	}
+}
+
+// NormalizeConfig 校验并补齐缺失字段，同时平滑迁移旧版 v1 配置。
+func NormalizeConfig(cfg *Config) {
+	defaults := DefaultConfig()
+
+	if len(cfg.LLM.Profiles) == 0 {
+		cfg.LLM.Profiles = defaults.LLM.Profiles
+	}
+	for i := range cfg.LLM.Profiles {
+		if cfg.LLM.Profiles[i].Protocol != ProtocolAnthropic {
+			cfg.LLM.Profiles[i].Protocol = ProtocolOpenAI
+		}
+		if cfg.LLM.Profiles[i].ID == "" {
+			cfg.LLM.Profiles[i].ID = fmt.Sprintf("profile-%d", i+1)
+		}
+	}
+
+	foundActive := false
+	for _, p := range cfg.LLM.Profiles {
+		if p.ID == cfg.LLM.ActiveProfileID {
+			foundActive = true
+			break
+		}
+	}
+	if !foundActive {
+		cfg.LLM.ActiveProfileID = cfg.LLM.Profiles[0].ID
+	}
+
+	if cfg.LLM.MaxResponseTime <= 0 {
+		cfg.LLM.MaxResponseTime = defaults.LLM.MaxResponseTime
+	}
+	if cfg.LLM.MaxTokens <= 0 {
+		cfg.LLM.MaxTokens = defaults.LLM.MaxTokens
+	}
+	if cfg.LLM.Temperature < 0 {
+		cfg.LLM.Temperature = 0
+	} else if cfg.LLM.Temperature > 2 {
+		cfg.LLM.Temperature = 2
+	}
+	if cfg.LLM.ContextTurns < 0 {
+		cfg.LLM.ContextTurns = 0
+	} else if cfg.LLM.ContextTurns > 10 {
+		cfg.LLM.ContextTurns = 10
+	}
+	if cfg.LLM.MaxImageEdge < 512 {
+		cfg.LLM.MaxImageEdge = defaults.LLM.MaxImageEdge
+	}
+
+	if cfg.UI.Theme == "" {
+		cfg.UI.Theme = defaults.UI.Theme
+	}
+
+	if cfg.HotKey.Translate == "" {
+		cfg.HotKey.Translate = defaults.HotKey.Translate
+	}
+	if cfg.HotKey.Capture == "" {
+		cfg.HotKey.Capture = defaults.HotKey.Capture
+	}
+	if cfg.HotKey.CaptureTranslate == "" {
+		cfg.HotKey.CaptureTranslate = defaults.HotKey.CaptureTranslate
+	}
+	if cfg.HotKey.ToggleOverlay == "" {
+		cfg.HotKey.ToggleOverlay = defaults.HotKey.ToggleOverlay
+	}
+	if cfg.HotKey.ToggleAutoWatch == "" {
+		cfg.HotKey.ToggleAutoWatch = defaults.HotKey.ToggleAutoWatch
+	}
+	if cfg.HotKey.CaptureToClipboard == "" {
+		cfg.HotKey.CaptureToClipboard = defaults.HotKey.CaptureToClipboard
+	}
+
+	cfg.AppSetting.SourceLang = langMap.NormalizeCode(cfg.AppSetting.SourceLang, defaults.AppSetting.SourceLang)
+	cfg.AppSetting.TargetLang = langMap.NormalizeCode(cfg.AppSetting.TargetLang, defaults.AppSetting.TargetLang)
+
+	switch cfg.AppSetting.DisplayMode {
+	case DisplayModeOverlayReplace, DisplayModeOverlaySubtitle, DisplayModeWindow:
+	default:
+		cfg.AppSetting.DisplayMode = defaults.AppSetting.DisplayMode
+	}
+
+	if cfg.AppSetting.OverlayOpacity <= 0 {
+		cfg.AppSetting.OverlayOpacity = defaults.AppSetting.OverlayOpacity
+	} else if cfg.AppSetting.OverlayOpacity < 0.5 {
+		cfg.AppSetting.OverlayOpacity = 0.5
+	} else if cfg.AppSetting.OverlayOpacity > 1.0 {
+		cfg.AppSetting.OverlayOpacity = 1.0
+	}
+
+	if cfg.AppSetting.FontScale <= 0 {
+		cfg.AppSetting.FontScale = defaults.AppSetting.FontScale
+	} else if cfg.AppSetting.FontScale < 0.7 {
+		cfg.AppSetting.FontScale = 0.7
+	} else if cfg.AppSetting.FontScale > 1.6 {
+		cfg.AppSetting.FontScale = 1.6
+	}
+
+	if cfg.AppSetting.AutoWatchMs < 250 {
+		cfg.AppSetting.AutoWatchMs = defaults.AppSetting.AutoWatchMs
+	}
+
+	cfg.Version = CurrentConfigVersion
+}
+
+// ActiveProfile 返回当前选中的 LLM 配置，不存在时回退至第一条。
+func ActiveProfile() (LLMProfile, bool) {
+	configMu.RLock()
+	defer configMu.RUnlock()
+
+	if len(Setting.LLM.Profiles) == 0 {
+		return LLMProfile{}, false
+	}
+	for _, p := range Setting.LLM.Profiles {
+		if p.ID == Setting.LLM.ActiveProfileID {
+			return p, true
+		}
+	}
+	return Setting.LLM.Profiles[0], true
+}
+
+// UpsertProfile 新增或更新指定 ID 的配置。
+func UpsertProfile(p LLMProfile) {
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	for i := range Setting.LLM.Profiles {
+		if Setting.LLM.Profiles[i].ID == p.ID {
+			Setting.LLM.Profiles[i] = p
+			return
+		}
+	}
+	Setting.LLM.Profiles = append(Setting.LLM.Profiles, p)
+}
+
+// DeleteProfile 删除指定 ID 的配置（至少保留一条）。
+func DeleteProfile(id string) bool {
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	if len(Setting.LLM.Profiles) <= 1 {
+		return false
+	}
+	idx := -1
+	for i, p := range Setting.LLM.Profiles {
+		if p.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return false
+	}
+	Setting.LLM.Profiles = append(Setting.LLM.Profiles[:idx], Setting.LLM.Profiles[idx+1:]...)
+	if Setting.LLM.ActiveProfileID == id {
+		Setting.LLM.ActiveProfileID = Setting.LLM.Profiles[0].ID
+	}
+	return true
 }
 
 func createDefaultConfig() {
@@ -83,18 +359,20 @@ func LoadSettingByFile() {
 	configMu.Lock()
 	defer configMu.Unlock()
 
-	if err := viper.ReadInConfig(); err != nil {
+	data, err := os.ReadFile(configFilePath)
+	if err != nil {
 		logHelper.Error("读取配置文件错误: %v", err)
 		return
 	}
-	decodeHook := mapstructure.ComposeDecodeHookFunc(
-		mapstructure.StringToTimeHookFunc(time.RFC3339Nano),
-		mapstructure.StringToTimeHookFunc(time.RFC3339),
-	)
-	if err := viper.Unmarshal(&Setting, viper.DecodeHook(decodeHook)); err != nil {
-		logHelper.Error("配置解析失败: %v", err)
+
+	loaded := DefaultConfig()
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		logHelper.Error("配置解析失败，将使用默认配置: %v", err)
+		Setting = DefaultConfig()
 		return
 	}
+	NormalizeConfig(&loaded)
+	Setting = loaded
 }
 
 func WriteSettingToFile() {

@@ -1,11 +1,12 @@
 package main
 
 import (
-	_ "llmTranslator/configs"
+	"llmTranslator/configs"
 	"llmTranslator/ui"
 )
 
 func main() {
+	configs.Init()
 	ui.Init()
 	ui.ShowAndRun()
 }

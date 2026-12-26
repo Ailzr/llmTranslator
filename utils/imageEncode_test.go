@@ -1,0 +1,51 @@
+package utils
+
+import (
+	"image"
+	"image/color"
+	"image/draw"
+	"testing"
+)
+
+func TestPrepareImageForLLM(t *testing.T) {
+	small := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	draw.Draw(small, small.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+
+	data, mime, w, h, err := PrepareImageForLLM(small, 1600)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mime != "image/png" || w != 320 || h != 200 || len(data) == 0 {
+		t.Fatalf("unexpected small encode result: mime=%s %dx%d len=%d", mime, w, h, len(data))
+	}
+
+	large := image.NewRGBA(image.Rect(0, 0, 2400, 1200))
+	draw.Draw(large, large.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 80, B: 120, A: 255}), image.Point{}, draw.Src)
+
+	data, mime, w, h, err = PrepareImageForLLM(large, 1600)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mime != "image/jpeg" || w != 1600 || h != 800 || len(data) == 0 {
+		t.Fatalf("unexpected large encode result: mime=%s %dx%d len=%d", mime, w, h, len(data))
+	}
+}
+
+func TestFrameSignatureAndDiff(t *testing.T) {
+	black := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(black, black.Bounds(), image.NewUniform(color.RGBA{R: 0, G: 0, B: 0, A: 255}), image.Point{}, draw.Src)
+
+	white := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(white, white.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+
+	sBlack := ComputeFrameSignature(black)
+	sBlack2 := ComputeFrameSignature(black)
+	sWhite := ComputeFrameSignature(white)
+
+	if diff := FrameDiffMAD(sBlack, sBlack2); diff != 0 {
+		t.Fatalf("identical frames diff=%f, want 0", diff)
+	}
+	if diff := FrameDiffMAD(sBlack, sWhite); diff < 250 {
+		t.Fatalf("black vs white diff=%f, expected ~255", diff)
+	}
+}

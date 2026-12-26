@@ -2,11 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver/desktop"
 	"image"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
@@ -14,6 +9,12 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/driver/desktop"
 )
 
 func scaleLogicalToImageRect(logicalSel image.Rectangle, overlaySize fyne.Size, imgBounds image.Rectangle) image.Rectangle {
@@ -44,7 +45,7 @@ func (mw *MainWindow) closeCaptureWindow() {
 	}
 }
 
-func (mw *MainWindow) CaptureSelectArea(onSelect func(img *image.RGBA, sel image.Rectangle)) {
+func (mw *MainWindow) CaptureSelectArea(restoreMain bool, onSelect func(img *image.RGBA, sel image.Rectangle)) {
 	fyne.DoAndWait(func() {
 		mw.closeCaptureWindow()
 		if !mw.isTray && mw.Window != nil {
@@ -54,15 +55,20 @@ func (mw *MainWindow) CaptureSelectArea(onSelect func(img *image.RGBA, sel image
 			mw.TranslatorWindow.Hide()
 		}
 	})
+	if mw.Overlay != nil && mw.Overlay.IsVisible() {
+		mw.Overlay.Hide()
+	}
 
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 		img, err := utils.CaptureAllScreen()
 		if err != nil {
 			logHelper.Error("全屏截图失败: %v", err)
 			fyne.Do(func() {
-				mw.restoreMainWindowIfNeeded()
-				if mw.Window != nil {
+				if restoreMain {
+					mw.restoreMainWindowIfNeeded()
+				}
+				if mw.Window != nil && restoreMain {
 					dialog.ShowError(fmt.Errorf("截图失败: %w", err), mw.Window)
 				}
 			})
@@ -77,21 +83,23 @@ func (mw *MainWindow) CaptureSelectArea(onSelect func(img *image.RGBA, sel image
 				close(cancel)
 				fyne.Do(func() {
 					mw.closeCaptureWindow()
-					mw.restoreMainWindowIfNeeded()
+					if restoreMain {
+						mw.restoreMainWindowIfNeeded()
+					}
 				})
 			})
 		}
 
 		bg := canvas.NewImageFromImage(img)
 		bg.FillMode = canvas.ImageFillStretch
-		overlay := newSelectOverlay(result, cancelCapture)
+		overlayWidget := newSelectOverlay(result, cancelCapture)
 
 		fyne.Do(func() {
 			mw.CaptureWindow = mw.App.NewWindow("截屏")
 			mw.CaptureWindow.SetFullScreen(true)
 			mw.CaptureWindow.SetPadded(false)
 			mw.CaptureWindow.SetCloseIntercept(cancelCapture)
-			mw.CaptureWindow.SetContent(container.NewStack(bg, overlay))
+			mw.CaptureWindow.SetContent(container.NewStack(bg, overlayWidget))
 			if dc, ok := mw.CaptureWindow.Canvas().(desktop.Canvas); ok {
 				dc.SetOnKeyDown(func(e *fyne.KeyEvent) {
 					if e.Name == fyne.KeyEscape {
@@ -118,27 +126,21 @@ func (mw *MainWindow) CaptureSelectArea(onSelect func(img *image.RGBA, sel image
 }
 
 func (mw *MainWindow) CaptureToClipboard() {
-	mw.CaptureSelectArea(func(img *image.RGBA, sel image.Rectangle) {
+	mw.CaptureSelectArea(false, func(img *image.RGBA, sel image.Rectangle) {
 		fyne.Do(func() {
 			mw.closeCaptureWindow()
-			mw.restoreMainWindowIfNeeded()
 		})
 		subImg := img.SubImage(sel)
 		go func() {
 			if err := utils.ImageToClipboard(subImg); err != nil {
 				logHelper.Error("截图复制到剪贴板失败: %v", err)
-				fyne.Do(func() {
-					if mw.Window != nil {
-						dialog.ShowError(fmt.Errorf("复制到剪贴板失败: %w", err), mw.Window)
-					}
-				})
 			}
 		}()
 	})
 }
 
 func (mw *MainWindow) CaptureAndSaveSelection() {
-	mw.CaptureSelectArea(func(_ *image.RGBA, sel image.Rectangle) {
+	mw.CaptureSelectArea(true, func(_ *image.RGBA, sel image.Rectangle) {
 		fyne.Do(func() {
 			if mw.CaptureWindow == nil {
 				mw.restoreMainWindowIfNeeded()
@@ -149,30 +151,18 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 				func(ok bool) {
 					mw.closeCaptureWindow()
 					if ok {
-						// 将选取到的物理像素坐标保存起来
 						configs.Setting.Capture.StartX = sel.Min.X
 						configs.Setting.Capture.StartY = sel.Min.Y
 						configs.Setting.Capture.EndX = sel.Max.X
 						configs.Setting.Capture.EndY = sel.Max.Y
 						configs.WriteSettingToFile()
 						mw.ResizeShowWindow()
+						mw.notifyStateChanged()
 					}
 					mw.restoreMainWindowIfNeeded()
 				},
 				mw.CaptureWindow,
 			)
 		})
-	})
-}
-
-func ShowImageInNewWindow(img image.Image) {
-	fyne.Do(func() {
-		win := mw.App.NewWindow("翻译完成")
-		raster := canvas.NewImageFromImage(img)
-		raster.FillMode = canvas.ImageFillContain
-
-		win.SetContent(container.NewStack(raster))
-		win.Resize(fyne.NewSize(800, 600))
-		win.Show()
 	})
 }
