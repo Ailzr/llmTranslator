@@ -39,6 +39,9 @@ func TestNormalizeConfigMigratesLegacyV1(t *testing.T) {
 	if cfg.AppSetting.DisplayMode != DisplayModeOverlayReplace {
 		t.Fatalf("expected default overlay_replace mode, got %q", cfg.AppSetting.DisplayMode)
 	}
+	if cfg.AppSetting.FreeTextStyle != FreeTextStyleTranslucentOutline {
+		t.Fatalf("expected default free_text_style %q, got %q", FreeTextStyleTranslucentOutline, cfg.AppSetting.FreeTextStyle)
+	}
 	if cfg.Version != CurrentConfigVersion {
 		t.Fatalf("expected version %q, got %q", CurrentConfigVersion, cfg.Version)
 	}
@@ -57,11 +60,15 @@ func TestNormalizeConfigMigratesLegacyV1(t *testing.T) {
 		t.Fatalf("unexpected window capture normalization: %+v", winCfg.Capture)
 	}
 
-	// Verify legacy "japan" language code migrates cleanly.
+	// Verify legacy "japan" language code and invalid free_text_style normalize cleanly.
 	cfg.AppSetting.SourceLang = "japan"
+	cfg.AppSetting.FreeTextStyle = "unknown_style"
 	NormalizeConfig(&cfg)
 	if cfg.AppSetting.SourceLang != "ja" {
 		t.Fatalf("expected japan -> ja, got %q", cfg.AppSetting.SourceLang)
+	}
+	if cfg.AppSetting.FreeTextStyle != FreeTextStyleTranslucentOutline {
+		t.Fatalf("expected invalid free_text_style to fall back to %q, got %q", FreeTextStyleTranslucentOutline, cfg.AppSetting.FreeTextStyle)
 	}
 }
 

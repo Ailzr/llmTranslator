@@ -317,6 +317,37 @@ func createAdvancedAppForm() *widget.Form {
 	autoWatchMsEntry := widget.NewEntry()
 
 	sourceLangCombo := widget.NewSelect(langMap.SourceLangOrder, nil)
+	freeTextStyleOptions := []string{
+		"半透明衬底 + 描边",
+		"纯描边透明",
+		"跳过不覆盖",
+		"不透明底框",
+	}
+	freeTextStyleToLabel := func(style string) string {
+		switch style {
+		case configs.FreeTextStyleOutline:
+			return "纯描边透明"
+		case configs.FreeTextStyleSkip:
+			return "跳过不覆盖"
+		case configs.FreeTextStyleOpaque:
+			return "不透明底框"
+		default:
+			return "半透明衬底 + 描边"
+		}
+	}
+	labelToFreeTextStyle := func(label string) string {
+		switch label {
+		case "纯描边透明":
+			return configs.FreeTextStyleOutline
+		case "跳过不覆盖":
+			return configs.FreeTextStyleSkip
+		case "不透明底框":
+			return configs.FreeTextStyleOpaque
+		default:
+			return configs.FreeTextStyleTranslucentOutline
+		}
+	}
+	freeTextStyleSelect := widget.NewSelect(freeTextStyleOptions, nil)
 	showRawText := widget.NewCheck("字幕/窗口模式同时显示原文", nil)
 	defaultTray := widget.NewCheck("启动时默认隐藏到系统托盘", nil)
 	useBubbleDetector := widget.NewCheck("启用本地气泡检测器（ogkalu 43.8MB，Set-of-Mark 精准定框）", nil)
@@ -373,6 +404,7 @@ func createAdvancedAppForm() *widget.Form {
 		fontPathEntry.SetText(configs.Setting.AppSetting.FontPath)
 		autoWatchMsEntry.SetText(strconv.Itoa(configs.Setting.AppSetting.AutoWatchMs))
 		sourceLangCombo.SetSelected(langMap.DisplayName(configs.Setting.AppSetting.SourceLang))
+		freeTextStyleSelect.SetSelected(freeTextStyleToLabel(configs.Setting.AppSetting.FreeTextStyle))
 		showRawText.SetChecked(configs.Setting.AppSetting.ShowRawText)
 		defaultTray.SetChecked(configs.Setting.AppSetting.DefaultTray)
 		useBubbleDetector.SetChecked(configs.Setting.AppSetting.UseBubbleDetector)
@@ -393,6 +425,7 @@ func createAdvancedAppForm() *widget.Form {
 	form.AppendItem(widget.NewFormItem("源语言提示", sourceLangCombo))
 	form.AppendItem(widget.NewFormItem("气泡检测器", useBubbleDetector))
 	form.AppendItem(widget.NewFormItem("检测模型状态", container.NewBorder(nil, nil, nil, downloadDetBtn, detStatusLabel)))
+	form.AppendItem(widget.NewFormItem("气泡外文字样式", freeTextStyleSelect))
 	form.AppendItem(widget.NewFormItem("覆盖层不透明度 (0.5~1)", opacityEntry))
 	form.AppendItem(widget.NewFormItem("字体缩放 (0.7~1.6)", fontScaleEntry))
 	form.AppendItem(widget.NewFormItem("自定义字体路径", fontPathEntry))
@@ -487,6 +520,7 @@ func createAdvancedAppForm() *widget.Form {
 		configs.Setting.AppSetting.ShowRawText = showRawText.Checked
 		configs.Setting.AppSetting.DefaultTray = defaultTray.Checked
 		configs.Setting.AppSetting.UseBubbleDetector = useBubbleDetector.Checked
+		configs.Setting.AppSetting.FreeTextStyle = labelToFreeTextStyle(freeTextStyleSelect.Selected)
 		configs.WriteSettingToFile()
 
 		UnregisterAllHotKey()

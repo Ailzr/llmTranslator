@@ -256,3 +256,92 @@ func TestRefineBubbleRectNonZeroOrigin(t *testing.T) {
 		t.Fatalf("expected refined rect centered around local (50..70, 50..110), got %v", refined)
 	}
 }
+
+func TestRenderFreeTextStyles(t *testing.T) {
+	r := NewRenderer()
+	w, h := 200, 120
+	src := image.NewRGBA(image.Rect(0, 0, w, h))
+	// Dark textured background with white-haloed strokes mimicking manga art without a bubble.
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			v := uint8(45 + ((x/8)+(y/8))%2*18)
+			src.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v + 8, A: 255})
+		}
+	}
+	for y := 45; y < 75; y++ {
+		for x := 70; x < 130; x += 6 {
+			src.SetRGBA(x, y, color.RGBA{R: 250, G: 250, B: 250, A: 255})
+		}
+	}
+	blocks := []llm.RegionBlock{
+		{Box: [4]int{150, 200, 850, 800}, Text: "不行啊", IsFreeText: true},
+	}
+
+	// 1. skip: canvas remains completely transparent.
+	skipped := r.RenderInPlaceBlocks(w, h, src, blocks, RenderOptions{FreeTextStyle: FreeTextSkip})
+	for i := 3; i < len(skipped.Pix); i += 4 {
+		if skipped.Pix[i] != 0 {
+			t.Fatalf("expected fully transparent overlay in skip mode, found alpha=%d", skipped.Pix[i])
+		}
+	}
+
+	// 2. translucent_outline: corner inside box is semi-transparent (neither 0 nor 255).
+	trans := r.RenderInPlaceBlocks(w, h, src, blocks, RenderOptions{FreeTextStyle: FreeTextTranslucentOutline})
+	pillAlpha := trans.RGBAAt(42, 34).A
+	if pillAlpha == 0 || pillAlpha >= 230 {
+		t.Fatalf("expected translucent backing pill in translucent_outline mode, got alpha=%d", pillAlpha)
+	}
+
+	// 3. outline: box corners stay completely transparent while glyph/halo center has opaque pixels.
+	outline := r.RenderInPlaceBlocks(w, h, src, blocks, RenderOptions{FreeTextStyle: FreeTextOutline})
+	if a := outline.RGBAAt(36, 30).A; a != 0 {
+		t.Fatalf("expected transparent box corner in outline mode, got alpha=%d", a)
+	}
+	hasOpaque := false
+	for y := 30; y < 90; y++ {
+		for x := 40; x < 160; x++ {
+			if outline.RGBAAt(x, y).A >= 220 {
+				hasOpaque = true
+				break
+			}
+		}
+	}
+	if !hasOpaque {
+		t.Fatalf("expected opaque glyph/halo pixels in outline mode")
+	}
+
+	// 3b. vertical outline block renders without error and leaves outer corner transparent.
+	vertBlocks := []llm.RegionBlock{
+		{Box: [4]int{350, 50, 650, 950}, Text: "真的不行啊", IsFreeText: true},
+	}
+	vertOut := r.RenderInPlaceBlocks(w, h, src, vertBlocks, RenderOptions{FreeTextStyle: FreeTextOutline})
+	if a := vertOut.RGBAAt(76, 10).A; a != 0 {
+		t.Fatalf("expected transparent corner in vertical outline mode, got alpha=%d", a)
+	}
+
+	// 4. opaque: keeps fully opaque background rect.
+	opaque := r.RenderInPlaceBlocks(w, h, src, blocks, RenderOptions{FreeTextStyle: FreeTextOpaque})
+	if a := opaque.RGBAAt(100, 60).A; a != 255 {
+		t.Fatalf("expected opaque backing in opaque mode, got alpha=%d", a)
+	}
+
+	// 5. Non-free bubble stays opaque even when FreeTextStyle is skip/outline.
+	bubbleBlocks := []llm.RegionBlock{
+		{Box: [4]int{150, 200, 850, 800}, Text: "对白", IsFreeText: false},
+	}
+	whiteSrc := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			whiteSrc.SetRGBA(x, y, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	for y := 45; y < 75; y++ {
+		for x := 70; x < 130; x += 6 {
+			whiteSrc.SetRGBA(x, y, color.RGBA{R: 15, G: 15, B: 15, A: 255})
+		}
+	}
+	bubbleImg := r.RenderInPlaceBlocks(w, h, whiteSrc, bubbleBlocks, RenderOptions{FreeTextStyle: FreeTextSkip})
+	if a := bubbleImg.RGBAAt(100, 60).A; a != 255 {
+		t.Fatalf("expected non-free bubble to remain opaque even in skip mode, got alpha=%d", a)
+	}
+}

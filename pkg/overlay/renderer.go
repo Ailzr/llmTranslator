@@ -13,11 +13,19 @@ import (
 	"unicode"
 )
 
-// RenderOptions 控制覆盖层透明度、字体缩放与自定义字体路径。
+const (
+	FreeTextTranslucentOutline = "translucent_outline"
+	FreeTextOutline            = "outline"
+	FreeTextSkip               = "skip"
+	FreeTextOpaque             = "opaque"
+)
+
+// RenderOptions 控制覆盖层透明度、字体缩放、自定义字体路径与无气泡文字样式。
 type RenderOptions struct {
-	Opacity   float32
-	FontScale float32
-	FontPath  string
+	Opacity       float32
+	FontScale     float32
+	FontPath      string
+	FreeTextStyle string
 }
 
 func normalizeRenderOpts(opts RenderOptions) RenderOptions {
@@ -34,6 +42,11 @@ func normalizeRenderOpts(opts RenderOptions) RenderOptions {
 		opts.FontScale = 0.7
 	} else if opts.FontScale > 1.6 {
 		opts.FontScale = 1.6
+	}
+	switch opts.FreeTextStyle {
+	case FreeTextTranslucentOutline, FreeTextOutline, FreeTextSkip, FreeTextOpaque:
+	default:
+		opts.FreeTextStyle = FreeTextTranslucentOutline
 	}
 	return opts
 }
@@ -342,6 +355,9 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		if text == "" {
 			continue
 		}
+		if blk.IsFreeText && opts.FreeTextStyle == FreeTextSkip {
+			continue
+		}
 		x1 := int(math.Round(float64(blk.Box[0]) * float64(w) / 1000.0))
 		y1 := int(math.Round(float64(blk.Box[1]) * float64(h) / 1000.0))
 		x2 := int(math.Round(float64(blk.Box[2]) * float64(w) / 1000.0))
@@ -352,6 +368,20 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 			continue
 		}
 
+		// 无气泡文字（ClassTextFree）在透明/半透明描边模式下直接使用检测器的紧凑文字框，
+		// 避免把背景树林/砖墙误判为墨迹收紧或采样成白描边颜色。
+		if blk.IsFreeText && opts.FreeTextStyle != FreeTextOpaque {
+			sampled, isLight := SampleRegionBackground(src, rawRect)
+			prepared = append(prepared, preparedBlock{
+				rect:       rawRect,
+				sampled:    sampled,
+				isLight:    isLight,
+				text:       text,
+				isFreeText: true,
+			})
+			continue
+		}
+
 		// 智能收紧到文字实际墨迹并剔除漫画分镜框线；使用主色histogram避免踩边取错底色。
 		rect, sampled, isLight, hasInk := RefineBubbleRect(src, rawRect)
 		if rect.Empty() || (src != nil && !hasInk) {
@@ -359,10 +389,11 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 			continue
 		}
 		prepared = append(prepared, preparedBlock{
-			rect:    rect,
-			sampled: sampled,
-			isLight: isLight,
-			text:    text,
+			rect:       rect,
+			sampled:    sampled,
+			isLight:    isLight,
+			text:       text,
+			isFreeText: blk.IsFreeText,
 		})
 	}
 
@@ -373,25 +404,48 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		if rect.Dx() < 8 || rect.Dy() < 8 {
 			continue
 		}
-		// 原位替换层使用 100% 不透明底色，彻底消除白底黑字漫画原文透影残影。
-		var bgCol, fgCol color.NRGBA
-		if item.isLight {
-			bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
-			fgCol = color.NRGBA{R: 20, G: 20, B: 24, A: 255}
-		} else {
-			bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
-			fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
-		}
+		useFreeStyle := item.isFreeText && opts.FreeTextStyle != FreeTextOpaque
 
-		radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))*0.25)
-		if item.isLight {
-			// 浅色漫画气泡采用更柔和的椭圆圆角，减少方角探出气泡轮廓。
-			radius = min(18.0, float64(min(rect.Dx(), rect.Dy()))*0.32)
+		var bgCol, fgCol, strokeCol color.NRGBA
+		if useFreeStyle {
+			if item.isLight {
+				bgCol = blendFreeTextPillColor(item.sampled, color.NRGBA{R: 248, G: 248, B: 252}, 162)
+				fgCol = color.NRGBA{R: 18, G: 18, B: 22, A: 255}
+				strokeCol = color.NRGBA{R: 255, G: 255, B: 255, A: 245}
+			} else {
+				bgCol = blendFreeTextPillColor(item.sampled, color.NRGBA{R: 16, G: 18, B: 24}, 165)
+				fgCol = color.NRGBA{R: 250, G: 250, B: 252, A: 255}
+				strokeCol = color.NRGBA{R: 12, G: 14, B: 20, A: 240}
+			}
+			if opts.FreeTextStyle == FreeTextOutline {
+				strokeCol.A = 255
+			} else {
+				radius := min(12.0, float64(min(rect.Dx(), rect.Dy()))*0.28)
+				fillRoundedRect(dst, rect, radius, bgCol)
+			}
+		} else {
+			// 原位替换层使用 100% 不透明底色，彻底消除白底黑字漫画原文透影残影。
+			if item.isLight {
+				bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
+				fgCol = color.NRGBA{R: 20, G: 20, B: 24, A: 255}
+			} else {
+				bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
+				fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
+			}
+			radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))*0.25)
+			if item.isLight {
+				// 浅色漫画气泡采用更柔和的椭圆圆角，减少方角探出气泡轮廓。
+				radius = min(18.0, float64(min(rect.Dx(), rect.Dy()))*0.32)
+			}
+			fillRoundedRect(dst, rect, radius, bgCol)
 		}
-		fillRoundedRect(dst, rect, radius, bgCol)
 
 		padX := clampInt(rect.Dx()/18, 2, 7)
 		padY := clampInt(rect.Dy()/18, 2, 7)
+		if useFreeStyle {
+			padX = clampInt(rect.Dx()/20, 2, 5)
+			padY = clampInt(rect.Dy()/20, 2, 5)
+		}
 		inner := image.Rect(
 			rect.Min.X+padX,
 			rect.Min.Y+padY,
@@ -408,10 +462,22 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		}
 		if shouldRenderVertical(inner, item.text) {
 			face, cols, colW, stepY := r.fitVerticalTextInBox(item.text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
+			if useFreeStyle {
+				drawOutlinedText(dst, inner, face, strokeCol, fgCol, func(mask *image.RGBA, white color.NRGBA) {
+					drawVerticalColumnsCentered(mask, inner, face, cols, colW, stepY, white)
+				})
+				continue
+			}
 			drawVerticalColumnsCentered(dst, inner, face, cols, colW, stepY, fgCol)
 			continue
 		}
 		face, lines, lineH := r.fitTextInBox(item.text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
+		if useFreeStyle {
+			drawOutlinedText(dst, inner, face, strokeCol, fgCol, func(mask *image.RGBA, white color.NRGBA) {
+				drawLinesCentered(mask, inner, face, lines, lineH, white)
+			})
+			continue
+		}
 		drawLinesCentered(dst, inner, face, lines, lineH, fgCol)
 	}
 
@@ -419,10 +485,11 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 }
 
 type preparedBlock struct {
-	rect    image.Rectangle
-	sampled color.NRGBA
-	isLight bool
-	text    string
+	rect       image.Rectangle
+	sampled    color.NRGBA
+	isLight    bool
+	text       string
+	isFreeText bool
 }
 
 // resolvePreparedOverlaps 沿重叠较浅的轴向居中拉开相邻覆盖框（保留 2px 缝隙），防止译文相互压盖。
@@ -786,6 +853,116 @@ func blendPremulPixel(dst *image.RGBA, x, y int, r, g, b uint8, srcA float64) {
 	dst.Pix[off+1] = uint8(math.Min(255, math.Round(dg)))
 	dst.Pix[off+2] = uint8(math.Min(255, math.Round(db)))
 	dst.Pix[off+3] = uint8(math.Min(255, math.Round(da)))
+}
+
+func blendFreeTextPillColor(sampled, base color.NRGBA, alpha uint8) color.NRGBA {
+	// 混入 25% 采样底色与 75% 净白/深色基底，既贴合原漫画色调又避免中灰背景发脏。
+	mix := func(s, b uint8) uint8 {
+		return uint8(math.Round(float64(s)*0.25 + float64(b)*0.75))
+	}
+	return color.NRGBA{
+		R: mix(sampled.R, base.R),
+		G: mix(sampled.G, base.G),
+		B: mix(sampled.B, base.B),
+		A: alpha,
+	}
+}
+
+type haloOffset struct {
+	dx, dy int
+	weight float64
+}
+
+func buildHaloKernel(radius float64) []haloOffset {
+	if radius <= 0 {
+		return nil
+	}
+	lim := int(math.Ceil(radius + 0.5))
+	out := make([]haloOffset, 0, (lim*2+1)*(lim*2+1))
+	for dy := -lim; dy <= lim; dy++ {
+		for dx := -lim; dx <= lim; dx++ {
+			w := radius + 0.5 - math.Hypot(float64(dx), float64(dy))
+			if w <= 0 {
+				continue
+			}
+			if w > 1 {
+				w = 1
+			}
+			out = append(out, haloOffset{dx: dx, dy: dy, weight: w})
+		}
+	}
+	return out
+}
+
+func strokeRadiusForFace(face font.Face) float64 {
+	m := face.Metrics()
+	h := float64(m.Ascent.Ceil() + m.Descent.Ceil())
+	r := h * 0.13
+	if r < 1.6 {
+		return 1.6
+	}
+	if r > 3.0 {
+		return 3.0
+	}
+	return r
+}
+
+func drawOutlinedText(dst *image.RGBA, inner image.Rectangle, face font.Face, strokeCol, fgCol color.NRGBA, renderMask func(mask *image.RGBA, white color.NRGBA)) {
+	strokeR := strokeRadiusForFace(face)
+	pad := int(math.Ceil(strokeR)) + 2
+	work := image.Rect(inner.Min.X-pad, inner.Min.Y-pad, inner.Max.X+pad, inner.Max.Y+pad).Intersect(dst.Bounds())
+	if work.Empty() {
+		return
+	}
+
+	mask := image.NewRGBA(work)
+	renderMask(mask, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+
+	ww, wh := work.Dx(), work.Dy()
+	halo := make([]uint8, ww*wh)
+	kernel := buildHaloKernel(strokeR)
+
+	// 从非透明字形像素向外扩散生成平滑圆形描边，仅做一次字体光栅化。
+	for y := work.Min.Y; y < work.Max.Y; y++ {
+		row := (y - mask.Rect.Min.Y) * mask.Stride
+		ly := y - work.Min.Y
+		for x := work.Min.X; x < work.Max.X; x++ {
+			a := mask.Pix[row+(x-mask.Rect.Min.X)*4+3]
+			if a == 0 {
+				continue
+			}
+			lx := x - work.Min.X
+			af := float64(a)
+			for _, k := range kernel {
+				hx := lx + k.dx
+				hy := ly + k.dy
+				if hx < 0 || hx >= ww || hy < 0 || hy >= wh {
+					continue
+				}
+				v := uint8(math.Min(255, math.Round(af*k.weight)))
+				idx := hy*ww + hx
+				if v > halo[idx] {
+					halo[idx] = v
+				}
+			}
+		}
+	}
+
+	strokeScale := float64(strokeCol.A) / 255.0
+	fgScale := float64(fgCol.A) / 255.0
+	for y := work.Min.Y; y < work.Max.Y; y++ {
+		row := (y - mask.Rect.Min.Y) * mask.Stride
+		ly := y - work.Min.Y
+		for x := work.Min.X; x < work.Max.X; x++ {
+			lx := x - work.Min.X
+			if ha := halo[ly*ww+lx]; ha > 0 {
+				blendPremulPixel(dst, x, y, strokeCol.R, strokeCol.G, strokeCol.B, (float64(ha)/255.0)*strokeScale)
+			}
+			if fa := mask.Pix[row+lx*4+3]; fa > 0 {
+				blendPremulPixel(dst, x, y, fgCol.R, fgCol.G, fgCol.B, (float64(fa)/255.0)*fgScale)
+			}
+		}
+	}
 }
 
 func clampInt(v, lo, hi int) int {

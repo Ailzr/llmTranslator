@@ -205,15 +205,15 @@ func TestSetOfMarkMapping(t *testing.T) {
 	full := image.Rect(0, 0, 1000, 1000)
 	content := image.Rect(200, 100, 700, 900)
 	detected := []detector.Box{
-		{ID: 1, Rect: image.Rect(100, 100, 250, 300)},
-		{ID: 2, Rect: image.Rect(300, 200, 400, 500)},
+		{ID: 1, Class: detector.ClassTextBubble, Rect: image.Rect(100, 100, 250, 300)},
+		{ID: 2, Class: detector.ClassTextFree, Rect: image.Rect(300, 200, 400, 500)},
 	}
-	idMap := buildIDToNormalizedBoxes(detected, content, full)
-	if idMap[1] != [4]int{300, 200, 450, 400} {
-		t.Fatalf("unexpected id=1 normalized box: %v", idMap[1])
+	idMap := buildIDToRegionMeta(detected, content, full)
+	if idMap[1].Box != [4]int{300, 200, 450, 400} || idMap[1].IsFreeText {
+		t.Fatalf("unexpected id=1 meta: %+v", idMap[1])
 	}
-	if idMap[2] != [4]int{500, 300, 600, 600} {
-		t.Fatalf("unexpected id=2 normalized box: %v", idMap[2])
+	if idMap[2].Box != [4]int{500, 300, 600, 600} || !idMap[2].IsFreeText {
+		t.Fatalf("unexpected id=2 meta: %+v", idMap[2])
 	}
 
 	mapped := mapIDBlocksToRegions([]llm.IDBlock{
@@ -221,9 +221,16 @@ func TestSetOfMarkMapping(t *testing.T) {
 		{ID: 99, Text: "未知编号应忽略"},
 		{ID: 2, Text: "   "},
 		{ID: 1, Text: "更新后"},
+		{ID: 2, Text: "气泡外旁白"},
 	}, idMap)
-	if len(mapped) != 1 || mapped[0].Box != [4]int{300, 200, 450, 400} || mapped[0].Text != "更新后" {
-		t.Fatalf("unexpected mapped blocks: %+v", mapped)
+	if len(mapped) != 2 {
+		t.Fatalf("expected 2 mapped blocks, got %+v", mapped)
+	}
+	if mapped[0].Box != [4]int{300, 200, 450, 400} || mapped[0].Text != "更新后" || mapped[0].IsFreeText {
+		t.Fatalf("unexpected mapped[0]: %+v", mapped[0])
+	}
+	if mapped[1].Box != [4]int{500, 300, 600, 600} || mapped[1].Text != "气泡外旁白" || !mapped[1].IsFreeText {
+		t.Fatalf("unexpected mapped[1]: %+v", mapped[1])
 	}
 }
 

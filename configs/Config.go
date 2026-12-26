@@ -21,6 +21,11 @@ const (
 	CaptureModeRegion = "region"
 	CaptureModeWindow = "window"
 
+	FreeTextStyleTranslucentOutline = "translucent_outline"
+	FreeTextStyleOutline            = "outline"
+	FreeTextStyleSkip               = "skip"
+	FreeTextStyleOpaque             = "opaque"
+
 	CurrentConfigVersion = "2.2.0"
 )
 
@@ -98,6 +103,7 @@ type AppSetting struct {
 	FontScale         float32 `json:"font_scale"`
 	AutoWatchMs       int     `json:"auto_watch_ms"`
 	UseBubbleDetector bool    `json:"use_bubble_detector"`
+	FreeTextStyle     string  `json:"free_text_style"`
 }
 
 // DefaultProfiles 返回内置的 Strata、DeepSeek、阿里云百炼与自定义双协议预设。
@@ -203,6 +209,7 @@ func DefaultConfig() Config {
 			FontScale:         1.0,
 			AutoWatchMs:       400,
 			UseBubbleDetector: true,
+			FreeTextStyle:     FreeTextStyleTranslucentOutline,
 		},
 		Version: CurrentConfigVersion,
 	}
@@ -305,6 +312,12 @@ func NormalizeConfig(cfg *Config) {
 
 	if cfg.AppSetting.AutoWatchMs < 250 {
 		cfg.AppSetting.AutoWatchMs = defaults.AppSetting.AutoWatchMs
+	}
+
+	switch cfg.AppSetting.FreeTextStyle {
+	case FreeTextStyleTranslucentOutline, FreeTextStyleOutline, FreeTextStyleSkip, FreeTextStyleOpaque:
+	default:
+		cfg.AppSetting.FreeTextStyle = defaults.AppSetting.FreeTextStyle
 	}
 
 	switch cfg.Capture.Mode {

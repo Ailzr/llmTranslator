@@ -26,9 +26,10 @@ var contentShow *widget.Label
 func (mw *MainWindow) renderOptions() overlay.RenderOptions {
 	s := configs.Setting.AppSetting
 	return overlay.RenderOptions{
-		Opacity:   s.OverlayOpacity,
-		FontScale: s.FontScale,
-		FontPath:  s.FontPath,
+		Opacity:       s.OverlayOpacity,
+		FontScale:     s.FontScale,
+		FontPath:      s.FontPath,
+		FreeTextStyle: s.FreeTextStyle,
 	}
 }
 
@@ -577,7 +578,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				}
 				// 手动触发未检测到漫画气泡时继续回退纯 VLM，兼容特殊字体游戏画面。
 			} else {
-				idToBox := buildIDToNormalizedBoxes(detected, contentRect, fullBounds)
+				idToMeta := buildIDToRegionMeta(detected, contentRect, fullBounds)
 				annotated := detector.DrawNumberedBoxes(sendImg, detected)
 				somBytes, somMime, _, _, encErr := utils.PrepareImageForLLM(annotated, configs.Setting.LLM.MaxImageEdge)
 				if encErr != nil {
@@ -596,7 +597,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 					if !mw.isCurrentSeq(seq) || errors.Is(ctx.Err(), context.Canceled) {
 						return
 					}
-					box, ok := idToBox[idBlk.ID]
+					meta, ok := idToMeta[idBlk.ID]
 					if !ok {
 						return
 					}
@@ -604,7 +605,12 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 					if _, exists := seen[idBlk.ID]; !exists {
 						order = append(order, idBlk.ID)
 					}
-					seen[idBlk.ID] = llm.RegionBlock{Box: box, Text: idBlk.Text, Original: idBlk.Original}
+					seen[idBlk.ID] = llm.RegionBlock{
+						Box:        meta.Box,
+						Text:       idBlk.Text,
+						Original:   idBlk.Original,
+						IsFreeText: meta.IsFreeText,
+					}
 					partialBlocks := make([]llm.RegionBlock, 0, len(order))
 					for _, id := range order {
 						partialBlocks = append(partialBlocks, seen[id])
@@ -628,7 +634,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 					mw.showStatusOnTargetColored(rect, true, fmt.Sprintf("翻译失败: %v", trimErr(err)), statusDotRed)
 					return false
 				}
-				mappedBlocks := mapIDBlocksToRegions(idBlocks, idToBox)
+				mappedBlocks := mapIDBlocksToRegions(idBlocks, idToMeta)
 				if len(mappedBlocks) > 0 {
 					overlayImg := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, mappedBlocks, opts)
 					if overlayImg != nil {
@@ -976,8 +982,13 @@ func remapRegionBoxes(blocks []llm.RegionBlock, contentRect, fullBounds image.Re
 	return out
 }
 
-func buildIDToNormalizedBoxes(detected []detector.Box, contentRect, fullBounds image.Rectangle) map[int][4]int {
-	out := make(map[int][4]int, len(detected))
+type somRegionMeta struct {
+	Box        [4]int
+	IsFreeText bool
+}
+
+func buildIDToRegionMeta(detected []detector.Box, contentRect, fullBounds image.Rectangle) map[int]somRegionMeta {
+	out := make(map[int]somRegionMeta, len(detected))
 	if len(detected) == 0 || fullBounds.Empty() {
 		return out
 	}
@@ -1000,27 +1011,35 @@ func buildIDToNormalizedBoxes(detected []detector.Box, contentRect, fullBounds i
 		x2 := clamp(int(((ox + float64(d.Rect.Max.X)) * 1000.0 / fw) + 0.5))
 		y2 := clamp(int(((oy + float64(d.Rect.Max.Y)) * 1000.0 / fh) + 0.5))
 		if x2 > x1 && y2 > y1 {
-			out[d.ID] = [4]int{x1, y1, x2, y2}
+			out[d.ID] = somRegionMeta{
+				Box:        [4]int{x1, y1, x2, y2},
+				IsFreeText: d.Class == detector.ClassTextFree,
+			}
 		}
 	}
 	return out
 }
 
-func mapIDBlocksToRegions(idBlocks []llm.IDBlock, idToBox map[int][4]int) []llm.RegionBlock {
-	if len(idBlocks) == 0 || len(idToBox) == 0 {
+func mapIDBlocksToRegions(idBlocks []llm.IDBlock, idToMeta map[int]somRegionMeta) []llm.RegionBlock {
+	if len(idBlocks) == 0 || len(idToMeta) == 0 {
 		return nil
 	}
 	seen := make(map[int]llm.RegionBlock, len(idBlocks))
 	order := make([]int, 0, len(idBlocks))
 	for _, b := range idBlocks {
-		box, ok := idToBox[b.ID]
+		meta, ok := idToMeta[b.ID]
 		if !ok || strings.TrimSpace(b.Text) == "" {
 			continue
 		}
 		if _, exists := seen[b.ID]; !exists {
 			order = append(order, b.ID)
 		}
-		seen[b.ID] = llm.RegionBlock{Box: box, Text: strings.TrimSpace(b.Text), Original: strings.TrimSpace(b.Original)}
+		seen[b.ID] = llm.RegionBlock{
+			Box:        meta.Box,
+			Text:       strings.TrimSpace(b.Text),
+			Original:   strings.TrimSpace(b.Original),
+			IsFreeText: meta.IsFreeText,
+		}
 	}
 	out := make([]llm.RegionBlock, 0, len(order))
 	for _, id := range order {

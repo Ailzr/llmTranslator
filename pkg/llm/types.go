@@ -39,9 +39,10 @@ type Request struct {
 // RegionBlock 描述一个需要原位覆盖替换的文本区域。
 // Box 使用 [left, top, right, bottom]，范围统一归一化到 0..1000。
 type RegionBlock struct {
-	Box      [4]int `json:"box"`
-	Text     string `json:"text"`
-	Original string `json:"original,omitempty"`
+	Box        [4]int `json:"box"`
+	Text       string `json:"text"`
+	Original   string `json:"original,omitempty"`
+	IsFreeText bool   `json:"is_free_text,omitempty"`
 }
 
 // IDBlock 描述 Set-of-Mark 模式下按编号返回的译文块（无需模型预测坐标）。
