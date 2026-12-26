@@ -19,6 +19,19 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 
 	var sys strings.Builder
 	switch req.Mode {
+	case ModeImageReplaceSoM:
+		sys.WriteString(fmt.Sprintf(
+			"你是专业的漫画与游戏本地化翻译器。截图中已用彩色边框和数字角标（1、2、3…）标出了所有待翻译区域%s。"+
+				"请按编号顺序逐个读取各框内的文字并翻译为自然流畅的%s，将同一框内的多行合并为一条译文。"+
+				"严格只输出合法 JSON 对象，不要包含 Markdown 代码块或任何解释文字，格式如下：\n"+
+				`{"blocks":[{"id":1,"text":"译文"}]}`+"\n"+
+				"要求：\n"+
+				"1. id 为图中对应的整数编号，绝不要输出坐标 box。\n"+
+				"2. 保持人名、术语和语气前后一致，保留数字，译文尽量凝练以贴合原气泡大小。\n"+
+				"3. 若某个编号框内是纯装饰噪点、空白、水印、页面角标或无可读文字，请直接跳过该 id 或返回空字符串。\n"+
+				"4. 若所有框都无需翻译，返回 {\"blocks\":[]}。",
+			srcHint, targetName,
+		))
 	case ModeImageReplace:
 		sys.WriteString(fmt.Sprintf(
 			"你是专业的漫画与游戏本地化翻译器。请识别截图中的所有需要阅读的文字区域（漫画对话气泡、旁白框、游戏对话框、字幕或关键界面文字）%s，"+
@@ -90,6 +103,12 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 	}
 
 	switch req.Mode {
+	case ModeImageReplaceSoM:
+		if req.RegionCount > 0 {
+			usr.WriteString(fmt.Sprintf("请按图中编号（1 至 %d）逐个翻译各框内文字，仅输出 JSON 对象。", req.RegionCount))
+		} else {
+			usr.WriteString("请按图中编号逐个翻译各框内文字，仅输出 JSON 对象。")
+		}
 	case ModeImageReplace:
 		usr.WriteString("请定位图中所有对话/文本区域并按 JSON 格式输出中文或目标语言替换结果。")
 	case ModeImageSubtitle:

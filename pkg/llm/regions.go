@@ -53,99 +53,181 @@ func decodeRegionBlockMap(item map[string]any, imgW, imgH int) (RegionBlock, boo
 	}, true
 }
 
-// StreamingBlockParser 在单次 SSE 流式响应中增量提取已闭合的 RegionBlock JSON 对象，
-// 既保留整图单次请求的效率与全局上下文，又实现漫画气泡逐个实时上屏。
-type StreamingBlockParser struct {
-	imgW, imgH int
-	buf        string
-	scanPos    int
-	topDepth   int
-	inArray    bool
-	objStart   int
-	objDepth   int
-	inString   bool
-	escaped    bool
+type streamingObjectScanner struct {
+	buf      string
+	scanPos  int
+	topDepth int
+	inArray  bool
+	objStart int
+	objDepth int
+	inString bool
+	escaped  bool
 }
 
-// NewStreamingBlockParser 创建一个用于增量解析区域块的流式解析器。
-func NewStreamingBlockParser(imgW, imgH int) *StreamingBlockParser {
-	return &StreamingBlockParser{
-		imgW:     imgW,
-		imgH:     imgH,
-		objStart: -1,
-	}
+func newStreamingObjectScanner() streamingObjectScanner {
+	return streamingObjectScanner{objStart: -1}
 }
 
-// Push 输入一个已经过滤过 <think> 的 SSE 文本分片，返回本分片中刚闭合的合法译文块。
-func (p *StreamingBlockParser) Push(chunk string) []RegionBlock {
+func (s *streamingObjectScanner) pushObjects(chunk string) []map[string]any {
 	if chunk == "" {
 		return nil
 	}
-	p.buf += chunk
-	var emitted []RegionBlock
+	s.buf += chunk
+	var objs []map[string]any
 
-	for i := p.scanPos; i < len(p.buf); i++ {
-		b := p.buf[i]
-		if p.inString {
-			if p.escaped {
-				p.escaped = false
+	for i := s.scanPos; i < len(s.buf); i++ {
+		b := s.buf[i]
+		if s.inString {
+			if s.escaped {
+				s.escaped = false
 			} else if b == '\\' {
-				p.escaped = true
+				s.escaped = true
 			} else if b == '"' {
-				p.inString = false
+				s.inString = false
 			}
 			continue
 		}
 		if b == '"' {
-			p.inString = true
+			s.inString = true
 			continue
 		}
-		if !p.inArray {
+		if !s.inArray {
 			switch b {
 			case '{':
-				p.topDepth++
+				s.topDepth++
 			case '}':
-				if p.topDepth > 0 {
-					p.topDepth--
+				if s.topDepth > 0 {
+					s.topDepth--
 				}
 			case '[':
-				if p.topDepth <= 1 {
-					p.inArray = true
-					p.objStart = -1
-					p.objDepth = 0
+				if s.topDepth <= 1 {
+					s.inArray = true
+					s.objStart = -1
+					s.objDepth = 0
 				}
 			}
 			continue
 		}
 
-		if p.objDepth == 0 {
+		if s.objDepth == 0 {
 			switch b {
 			case '{':
-				p.objStart = i
-				p.objDepth = 1
+				s.objStart = i
+				s.objDepth = 1
 			case ']':
-				p.inArray = false
+				s.inArray = false
 			}
 			continue
 		}
 
 		switch b {
 		case '{':
-			p.objDepth++
+			s.objDepth++
 		case '}':
-			p.objDepth--
-			if p.objDepth == 0 && p.objStart >= 0 {
+			s.objDepth--
+			if s.objDepth == 0 && s.objStart >= 0 {
 				var item map[string]any
-				if err := json.Unmarshal([]byte(p.buf[p.objStart:i+1]), &item); err == nil {
-					if blk, ok := decodeRegionBlockMap(item, p.imgW, p.imgH); ok {
-						emitted = append(emitted, blk)
-					}
+				if err := json.Unmarshal([]byte(s.buf[s.objStart:i+1]), &item); err == nil {
+					objs = append(objs, item)
 				}
-				p.objStart = -1
+				s.objStart = -1
 			}
 		}
 	}
-	p.scanPos = len(p.buf)
+	s.scanPos = len(s.buf)
+	return objs
+}
+
+// StreamingBlockParser 在单次 SSE 流式响应中增量提取已闭合的 RegionBlock JSON 对象，
+// 既保留整图单次请求的效率与全局上下文，又实现漫画气泡逐个实时上屏。
+type StreamingBlockParser struct {
+	imgW, imgH int
+	scanner    streamingObjectScanner
+}
+
+// NewStreamingBlockParser 创建一个用于增量解析区域块的流式解析器。
+func NewStreamingBlockParser(imgW, imgH int) *StreamingBlockParser {
+	return &StreamingBlockParser{
+		imgW:    imgW,
+		imgH:    imgH,
+		scanner: newStreamingObjectScanner(),
+	}
+}
+
+// Push 输入一个已经过滤过 <think> 的 SSE 文本分片，返回本分片中刚闭合的合法译文块。
+func (p *StreamingBlockParser) Push(chunk string) []RegionBlock {
+	var emitted []RegionBlock
+	for _, item := range p.scanner.pushObjects(chunk) {
+		if blk, ok := decodeRegionBlockMap(item, p.imgW, p.imgH); ok {
+			emitted = append(emitted, blk)
+		}
+	}
+	return emitted
+}
+
+func decodeIDBlockMap(item map[string]any) (IDBlock, bool) {
+	var id int
+	foundID := false
+	for _, k := range []string{"id", "index", "num"} {
+		if v, exists := item[k]; exists {
+			if f, ok := toFloat(v); ok && f >= 1 {
+				id = int(math.Round(f))
+				foundID = true
+				break
+			}
+		}
+	}
+	if !foundID {
+		return IDBlock{}, false
+	}
+	text := strings.TrimSpace(extractFirstString(item, "text", "translation", "translated", "zh", "content"))
+	if text == "" {
+		return IDBlock{}, false
+	}
+	orig := strings.TrimSpace(extractFirstString(item, "original", "source", "raw"))
+	return IDBlock{ID: id, Text: text, Original: orig}, true
+}
+
+// ParseIDBlocks 解析 Set-of-Mark 模式返回的 {"blocks":[{"id":1,"text":"..."}]} JSON。
+func ParseIDBlocks(raw string) ([]IDBlock, bool) {
+	cleaned := StripThinkTags(raw)
+	cleaned = stripCodeFence(cleaned)
+	if cleaned == "" {
+		return nil, false
+	}
+	candidate := extractJSONPayload(cleaned)
+	if candidate == "" {
+		return nil, false
+	}
+	rawItems, ok := decodeRawItems(candidate)
+	if !ok {
+		return nil, false
+	}
+	out := make([]IDBlock, 0, len(rawItems))
+	for _, item := range rawItems {
+		if blk, ok := decodeIDBlockMap(item); ok {
+			out = append(out, blk)
+		}
+	}
+	return out, true
+}
+
+// StreamingIDBlockParser 在单次 SSE 流中增量提取 Set-of-Mark 的 {"id":N,"text":"..."} 对象。
+type StreamingIDBlockParser struct {
+	scanner streamingObjectScanner
+}
+
+func NewStreamingIDBlockParser() *StreamingIDBlockParser {
+	return &StreamingIDBlockParser{scanner: newStreamingObjectScanner()}
+}
+
+func (p *StreamingIDBlockParser) Push(chunk string) []IDBlock {
+	var emitted []IDBlock
+	for _, item := range p.scanner.pushObjects(chunk) {
+		if blk, ok := decodeIDBlockMap(item); ok {
+			emitted = append(emitted, blk)
+		}
+	}
 	return emitted
 }
 

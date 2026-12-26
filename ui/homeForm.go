@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image/color"
 	"llmTranslator/configs"
+	"llmTranslator/pkg/detector"
 	"llmTranslator/pkg/llm"
 	"llmTranslator/utils"
 	"strings"
@@ -28,6 +29,23 @@ func displayModeLabel(mode string) string {
 	default:
 		return mode
 	}
+}
+
+func detectorStatusSummary() string {
+	if !configs.Setting.AppSetting.UseBubbleDetector {
+		return "已关闭（使用纯 VLM 坐标）"
+	}
+	st := detector.GetStatus()
+	if !st.Supported {
+		return "当前平台不支持（使用纯 VLM 坐标）"
+	}
+	if st.Ready() {
+		if st.Loaded {
+			return "已就绪并加载（Set-of-Mark · detector_int8.onnx）"
+		}
+		return "已就绪（Set-of-Mark · 按需加载）"
+	}
+	return "缺少模型或运行库（可在「高级设置」一键下载，当前回退纯 VLM）"
 }
 
 func formatCaptureTargetSummary() string {
@@ -148,25 +166,27 @@ func createHomeForm() *widget.Form {
 		overlayDesc := "独立窗口回退（当前系统不支持 Win32 穿透覆盖层）"
 		if mw.Overlay != nil {
 			if mw.Overlay.IsExcludedFromCapture() {
-				overlayDesc = "Win32 穿透置顶覆盖层（已启用防自截屏）"
+				overlayDesc = "Win32 穿透覆盖层（Z 序跟随窗口 · 防自截屏）"
 			} else {
-				overlayDesc = "Win32 穿透置顶覆盖层（当前系统不支持防自截屏）"
+				overlayDesc = "Win32 穿透覆盖层（Z 序跟随窗口）"
 			}
 		}
 		watchDesc := "关闭"
 		if mw.autoWatchActive.Load() {
 			watchDesc = "运行中"
 		}
+		detDesc := detectorStatusSummary()
 		if configs.Setting.Capture.Mode != configs.CaptureModeWindow && windowSelect.Selected != "" {
 			updatingWindowSelect = true
 			windowSelect.ClearSelected()
 			updatingWindowSelect = false
 		}
 		statusLabel.SetText(fmt.Sprintf(
-			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮",
+			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n气泡检测器：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮",
 			profileDesc,
 			displayModeLabel(configs.Setting.AppSetting.DisplayMode),
 			overlayDesc,
+			detDesc,
 			formatCaptureTargetSummary(),
 			watchDesc,
 			mw.HistoryCount(),

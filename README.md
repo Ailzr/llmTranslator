@@ -13,20 +13,20 @@
   - **阿里云百炼（OpenAI / Anthropic）**：`https://dashscope.aliyuncs.com/compatible-mode/v1` / `https://dashscope.aliyuncs.com/apps/anthropic`（地域需与 API Key 匹配，如新加坡使用 `dashscope-intl.aliyuncs.com`）
   - **自定义 OpenAI / Anthropic 兼容接口**
 - **无感原位覆盖层（Windows 原生 Win32）**：
-  - 使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + `UpdateLayeredWindow`，**置顶、透明、鼠标完全穿透、不抢焦点**。
+  - 使用 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + `UpdateLayeredWindow`，**透明、鼠标完全穿透、不抢焦点**；绑定窗口时通过 **Z 序锚定**紧贴目标窗口上方（同屏被其他窗口遮挡自动隐藏，双屏聚焦另一块屏幕依然可见），纯区域模式保持全局置顶。
   - 在 Windows 10 2004+ 上启用 `WDA_EXCLUDEFROMCAPTURE`，截图与自动监测时不会截到自己的译文层，实现**零闪烁无感替换**。
   - 非 Windows 平台自动回退至 Fyne 独立译文窗口。
 - **OBS 式窗口绑定与无冻结选窗（Windows）**：
-  - 可在**主页**下拉列表一键绑定目标窗口（或重启后自动按窗口类名/标题重连），使用 `PrintWindow(PW_RENDERFULLCONTENT)` 后台抓取窗口客户区（对纯黑/硬件独占窗口自动回退桌面 `BitBlt`），窗口移动/缩放时覆盖层与自动监测自动跟随。
+  - 可在**主页**下拉列表点开自动刷新并选中即绑定目标窗口（关闭目标窗口自动停止监测并解除绑定），使用 `PrintWindow(PW_RENDERFULLCONTENT)` 后台抓取窗口客户区（对纯黑/硬件独占窗口自动回退桌面 `BitBlt`），窗口移动/缩放时覆盖层与自动监测自动跟随。
   - 按 `Ctrl+Shift+O` 启动**无冻结全透明高亮选窗器**：不先全屏截图也不遮黑画面；**单击**高亮窗口直接绑定，**拖拽**可框选窗口内子区域（跟随窗口移动）或自由区域。
 - **精简分层设置页**：
   - **基础设置**：默认只需选择预设或填写 `Base URL` + `API Key`（自动推断协议与默认模型）。
-  - **高级设置**：完整保留多配置管理、协议/模型名、模型列表拉取、温度、Max Tokens、上下文轮数、图片最大边长、补充提示词、覆盖层透明度/字体、自动监测间隔及全局热键。
+  - **高级设置**：完整保留多配置管理、协议/模型名、模型列表拉取、本地气泡检测器开关与一键下载、温度、Max Tokens、上下文轮数、图片最大边长、补充提示词、覆盖层透明度/字体、自动监测间隔及全局热键。
 - **三种显示模式**：
-  1. **画面原位替换 (`overlay_replace`)**：让 VLM 输出气泡/文本框归一化坐标 `[0..1000]` 与译文 JSON，采样原图边框色（漫画白底深字 / 游戏深底浅字）原位覆盖绘制；狭长日漫竖排气泡会自动适度横向拓宽；模型返回非 JSON 时自动回退到字幕卡片。
+  1. **画面原位替换 (`overlay_replace`)**：优先启用 **Set-of-Mark** 模式（通过 `models/detector_int8.onnx` [Apache-2.0, `ogkalu/comic-text-and-bubble-detector`, 43.8 MB] + `models/onnxruntime.dll` 在 CPU 上精准定框并绘制彩色编号，VLM 只需按编号输出译文无需猜坐标）；结合 **单次整图 SSE 流式逐气泡上屏**、智能墨迹收紧擦除与日漫竖排排版，未部署模型时自动回退纯 VLM 坐标模式。
   2. **区域流式覆盖 (`overlay_subtitle`)**：适合游戏底部对话框/字幕，使用流式 SSE 增量刷新半透明圆角深色卡片，首字延迟最低。
   3. **独立译文窗口 (`window`)**：常规可滚动窗口，带复制译文与清空上下文按钮。
-- **自动画面变化监测**：绑定窗口或选区后按 `Ctrl+Shift+A` 开启，通过 `32×32` 灰度签名与稳定防抖自动识别翻页/新对话并取消过期请求；保留最近 N 轮纯文本上下文记忆（不重复上传历史图片），提升人名、代词与语气连贯性。
+- **自动画面变化监测**：绑定窗口或选区后按 `Ctrl+Shift+A` 开启，通过 `64×64` 均值灰度签名（同时衡量 `MAD` 与局部变化占比）识别翻页停稳与逐字打字机停顿，并对持续动态页面自动退避降频；保留最近 N 轮纯文本上下文记忆（过滤异常 JSON 与字数上限）。
 
 ## 默认快捷键
 

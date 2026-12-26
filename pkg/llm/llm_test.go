@@ -360,3 +360,27 @@ func TestStreamingBlockParser(t *testing.T) {
 		t.Fatalf("expected plain text to emit 0 blocks, got %+v", res)
 	}
 }
+
+func TestIDBlockParsers(t *testing.T) {
+	p := NewStreamingIDBlockParser()
+	chunks := []string{
+		`{"blocks":[{"id":1,`,
+		`"text":"嘛，能否如实重现"},{"id":2,"text":""},`,
+		`{"num":3,"zh":"现金这种东西"},{"id":0,"text":"invalid"}]}`,
+	}
+	var streamed []IDBlock
+	for idx, ch := range chunks {
+		streamed = append(streamed, p.Push(ch)...)
+		if idx == 1 && len(streamed) != 1 {
+			t.Fatalf("expected id=1 emitted on chunk 1 (empty id=2 skipped), got %+v", streamed)
+		}
+	}
+	if len(streamed) != 2 || streamed[0].ID != 1 || streamed[1].ID != 3 || streamed[1].Text != "现金这种东西" {
+		t.Fatalf("unexpected streamed ID blocks: %+v", streamed)
+	}
+
+	parsed, ok := ParseIDBlocks("```json\n" + `{"blocks":[{"id":2,"text":"你好"},{"id":5,"text":"世界"}]}` + "\n```")
+	if !ok || len(parsed) != 2 || parsed[0].ID != 2 || parsed[1].ID != 5 {
+		t.Fatalf("unexpected ParseIDBlocks result: ok=%v blocks=%+v", ok, parsed)
+	}
+}

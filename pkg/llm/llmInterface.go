@@ -182,6 +182,62 @@ func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, img
 	return nil, strings.TrimSpace(raw), nil
 }
 
+// TranslateImageRegionsByID 以 Set-of-Mark 方式将带编号框的截图发给 VLM，流式返回按 id 对应的译文。
+func TranslateImageRegionsByID(ctx context.Context, imgData []byte, mime string, regionCount int, history []HistoryTurn, onBlock func(IDBlock)) ([]IDBlock, string, error) {
+	if len(imgData) == 0 {
+		return nil, "", fmt.Errorf("截图数据为空")
+	}
+	client, err := activeClient()
+	if err != nil {
+		logHelper.Error("%v", err)
+		return nil, "", err
+	}
+	req := baseRequest(ModeImageReplaceSoM)
+	req.ImageData = imgData
+	req.ImageMIME = mime
+	req.RegionCount = regionCount
+	req.History = trimHistory(history, configs.Setting.LLM.ContextTurns)
+
+	var (
+		parser   *StreamingIDBlockParser
+		streamed []IDBlock
+	)
+	if onBlock != nil {
+		parser = NewStreamingIDBlockParser()
+		req.Stream = true
+		req.OnDelta = func(delta string) {
+			for _, blk := range parser.Push(delta) {
+				streamed = append(streamed, blk)
+				onBlock(blk)
+			}
+		}
+	} else {
+		req.Stream = false
+	}
+
+	cctx, cancel := ensureContextTimeout(ctx)
+	defer cancel()
+
+	raw, err := client.Chat(cctx, req)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			logHelper.Error("编号区域翻译失败: %v", err)
+		} else {
+			logHelper.Debug("编号区域翻译已取消（画面已切换）")
+		}
+		return nil, "", err
+	}
+	blocks, structured := ParseIDBlocks(raw)
+	if structured {
+		return blocks, raw, nil
+	}
+	if len(streamed) > 0 {
+		logHelper.Warn("编号区域 JSON 尾段可能被截断，已保留流式解析出的 %d 个完整块", len(streamed))
+		return streamed, raw, nil
+	}
+	return nil, strings.TrimSpace(raw), nil
+}
+
 // TestProfile 测试指定配置的连通性。
 func TestProfile(ctx context.Context, profile configs.LLMProfile) error {
 	client, err := NewClient(profile)

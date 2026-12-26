@@ -6,9 +6,10 @@ const (
 	ProtocolOpenAI    = "openai"
 	ProtocolAnthropic = "anthropic"
 
-	ModeText          = "text"
-	ModeImageSubtitle = "image_subtitle"
-	ModeImageReplace  = "image_replace"
+	ModeText            = "text"
+	ModeImageSubtitle   = "image_subtitle"
+	ModeImageReplace    = "image_replace"
+	ModeImageReplaceSoM = "image_replace_som"
 )
 
 // HistoryTurn 记录一轮纯文本对话上下文（不重复发送历史图片）。
@@ -23,6 +24,7 @@ type Request struct {
 	Text         string
 	ImageData    []byte
 	ImageMIME    string
+	RegionCount  int
 	SourceLang   string
 	TargetLang   string
 	SystemPrompt string
@@ -38,6 +40,13 @@ type Request struct {
 // Box 使用 [left, top, right, bottom]，范围统一归一化到 0..1000。
 type RegionBlock struct {
 	Box      [4]int `json:"box"`
+	Text     string `json:"text"`
+	Original string `json:"original,omitempty"`
+}
+
+// IDBlock 描述 Set-of-Mark 模式下按编号返回的译文块（无需模型预测坐标）。
+type IDBlock struct {
+	ID       int    `json:"id"`
 	Text     string `json:"text"`
 	Original string `json:"original,omitempty"`
 }

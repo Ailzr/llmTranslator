@@ -21,7 +21,7 @@ const (
 	CaptureModeRegion = "region"
 	CaptureModeWindow = "window"
 
-	CurrentConfigVersion = "2.1.0"
+	CurrentConfigVersion = "2.2.0"
 )
 
 var (
@@ -88,15 +88,16 @@ type HotKey struct {
 }
 
 type AppSetting struct {
-	DefaultTray    bool    `json:"default_tray"`
-	ShowRawText    bool    `json:"show_raw_text"`
-	SourceLang     string  `json:"source_lang"`
-	TargetLang     string  `json:"target_lang"`
-	DisplayMode    string  `json:"display_mode"`
-	OverlayOpacity float32 `json:"overlay_opacity"`
-	FontPath       string  `json:"font_path"`
-	FontScale      float32 `json:"font_scale"`
-	AutoWatchMs    int     `json:"auto_watch_ms"`
+	DefaultTray       bool    `json:"default_tray"`
+	ShowRawText       bool    `json:"show_raw_text"`
+	SourceLang        string  `json:"source_lang"`
+	TargetLang        string  `json:"target_lang"`
+	DisplayMode       string  `json:"display_mode"`
+	OverlayOpacity    float32 `json:"overlay_opacity"`
+	FontPath          string  `json:"font_path"`
+	FontScale         float32 `json:"font_scale"`
+	AutoWatchMs       int     `json:"auto_watch_ms"`
+	UseBubbleDetector bool    `json:"use_bubble_detector"`
 }
 
 // DefaultProfiles 返回内置的 Strata、DeepSeek、阿里云百炼与自定义双协议预设。
@@ -192,15 +193,16 @@ func DefaultConfig() Config {
 			CaptureToClipboard: "Ctrl+Shift+Q",
 		},
 		AppSetting: AppSetting{
-			DefaultTray:    false,
-			ShowRawText:    false,
-			SourceLang:     "auto",
-			TargetLang:     "zh-CN",
-			DisplayMode:    DisplayModeOverlayReplace,
-			OverlayOpacity: 0.92,
-			FontPath:       "",
-			FontScale:      1.0,
-			AutoWatchMs:    400,
+			DefaultTray:       false,
+			ShowRawText:       false,
+			SourceLang:        "auto",
+			TargetLang:        "zh-CN",
+			DisplayMode:       DisplayModeOverlayReplace,
+			OverlayOpacity:    0.92,
+			FontPath:          "",
+			FontScale:         1.0,
+			AutoWatchMs:       400,
+			UseBubbleDetector: true,
 		},
 		Version: CurrentConfigVersion,
 	}

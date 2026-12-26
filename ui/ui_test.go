@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"llmTranslator/configs"
+	"llmTranslator/pkg/detector"
 	"llmTranslator/pkg/llm"
 	"llmTranslator/utils"
 	"testing"
@@ -197,5 +198,31 @@ func TestRemapRegionBoxes(t *testing.T) {
 	out := remapRegionBoxes(in, content, full)
 	if out[0].Box != [4]int{100, 100, 300, 500} {
 		t.Fatalf("unexpected remapped box: %v", out[0].Box)
+	}
+}
+
+func TestSetOfMarkMapping(t *testing.T) {
+	full := image.Rect(0, 0, 1000, 1000)
+	content := image.Rect(200, 100, 700, 900)
+	detected := []detector.Box{
+		{ID: 1, Rect: image.Rect(100, 100, 250, 300)},
+		{ID: 2, Rect: image.Rect(300, 200, 400, 500)},
+	}
+	idMap := buildIDToNormalizedBoxes(detected, content, full)
+	if idMap[1] != [4]int{300, 200, 450, 400} {
+		t.Fatalf("unexpected id=1 normalized box: %v", idMap[1])
+	}
+	if idMap[2] != [4]int{500, 300, 600, 600} {
+		t.Fatalf("unexpected id=2 normalized box: %v", idMap[2])
+	}
+
+	mapped := mapIDBlocksToRegions([]llm.IDBlock{
+		{ID: 1, Text: "第一版"},
+		{ID: 99, Text: "未知编号应忽略"},
+		{ID: 2, Text: "   "},
+		{ID: 1, Text: "更新后"},
+	}, idMap)
+	if len(mapped) != 1 || mapped[0].Box != [4]int{300, 200, 450, 400} || mapped[0].Text != "更新后" {
+		t.Fatalf("unexpected mapped blocks: %+v", mapped)
 	}
 }

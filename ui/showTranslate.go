@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
+	"llmTranslator/pkg/detector"
 	"llmTranslator/pkg/llm"
 	"llmTranslator/pkg/overlay"
 	"llmTranslator/utils"
@@ -471,22 +472,133 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		contentRect = fullBounds
 	}
 
-	imgBytes, mime, imgW, imgH, err := utils.PrepareImageForLLM(sendImg, configs.Setting.LLM.MaxImageEdge)
-	if err != nil {
-		haltLoading()
-		logHelper.Error("图像编码失败: %v", err)
-		mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("图像编码失败: %v", err), statusDotRed)
-		return false
-	}
-	if !mw.isCurrentSeq(seq) {
-		return false
-	}
-
 	history := mw.snapshotHistory()
 	opts := mw.renderOptions()
 
-	// 模式一：画面原位替换（单次整图 SSE 流式解析，每闭合一个气泡立刻上屏）
+	// 模式一：画面原位替换（优先使用本地检测器 + Set-of-Mark 编号流式翻译，未就绪或禁用时自动回退纯 VLM 坐标）
 	if useOverlay && mode == configs.DisplayModeOverlayReplace {
+		if configs.Setting.AppSetting.UseBubbleDetector && detector.GetStatus().Ready() {
+			detected, detErr := detector.Detect(sendImg)
+			if !mw.isCurrentSeq(seq) {
+				return false
+			}
+			if detErr != nil {
+				logHelper.Warn("本地气泡检测失败，回退纯 VLM 坐标模式: %v", detErr)
+			} else if len(detected) == 0 {
+				if fromAutoWatch {
+					haltLoading()
+					mw.Overlay.Hide()
+					return true
+				}
+				// 手动触发未检测到漫画气泡时继续回退纯 VLM，兼容特殊字体游戏画面。
+			} else {
+				idToBox := buildIDToNormalizedBoxes(detected, contentRect, fullBounds)
+				annotated := detector.DrawNumberedBoxes(sendImg, detected)
+				somBytes, somMime, _, _, encErr := utils.PrepareImageForLLM(annotated, configs.Setting.LLM.MaxImageEdge)
+				if encErr != nil {
+					haltLoading()
+					logHelper.Error("编号图像编码失败: %v", encErr)
+					mw.showStatusOnTargetColored(rect, true, fmt.Sprintf("图像编码失败: %v", encErr), statusDotRed)
+					return false
+				}
+				if !mw.isCurrentSeq(seq) {
+					return false
+				}
+
+				seen := make(map[int]llm.RegionBlock, len(detected))
+				order := make([]int, 0, len(detected))
+				onIDBlock := func(idBlk llm.IDBlock) {
+					if !mw.isCurrentSeq(seq) || errors.Is(ctx.Err(), context.Canceled) {
+						return
+					}
+					box, ok := idToBox[idBlk.ID]
+					if !ok {
+						return
+					}
+					haltLoading()
+					if _, exists := seen[idBlk.ID]; !exists {
+						order = append(order, idBlk.ID)
+					}
+					seen[idBlk.ID] = llm.RegionBlock{Box: box, Text: idBlk.Text, Original: idBlk.Original}
+					partialBlocks := make([]llm.RegionBlock, 0, len(order))
+					for _, id := range order {
+						partialBlocks = append(partialBlocks, seen[id])
+					}
+					partial := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, partialBlocks, opts)
+					if partial != nil {
+						mw.Renderer.DrawStatusPillOn(partial, fmt.Sprintf("翻译中... 已出 %d/%d 处", len(partialBlocks), len(detected)), statusDotBlue, opts)
+						if err := mw.Overlay.Show(rect, partial); err != nil {
+							logHelper.Warn("流式刷新覆盖层失败: %v", err)
+						}
+						mw.storeLastOverlay(rect, partial, anchorHWND)
+					}
+				}
+
+				idBlocks, rawFallback, err := llm.TranslateImageRegionsByID(ctx, somBytes, somMime, len(detected), history, onIDBlock)
+				haltLoading()
+				if !mw.isCurrentSeq(seq) || errors.Is(err, context.Canceled) {
+					return false
+				}
+				if err != nil {
+					mw.showStatusOnTargetColored(rect, true, fmt.Sprintf("翻译失败: %v", trimErr(err)), statusDotRed)
+					return false
+				}
+				mappedBlocks := mapIDBlocksToRegions(idBlocks, idToBox)
+				if len(mappedBlocks) > 0 {
+					overlayImg := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, mappedBlocks, opts)
+					if overlayImg != nil {
+						if err := mw.Overlay.Show(rect, overlayImg); err != nil {
+							logHelper.Error("刷新覆盖层失败: %v", err)
+						}
+						mw.storeLastOverlay(rect, overlayImg, anchorHWND)
+					}
+					var joined strings.Builder
+					var origJoined strings.Builder
+					for i, b := range mappedBlocks {
+						if i > 0 {
+							joined.WriteByte('\n')
+							origJoined.WriteByte('\n')
+						}
+						joined.WriteString(b.Text)
+						origJoined.WriteString(b.Original)
+					}
+					mw.appendHistory(origJoined.String(), joined.String())
+					return true
+				}
+				if rawFallback != "" {
+					if isBrokenJSONBlob(rawFallback) {
+						logHelper.Warn("模型返回的编号 JSON 不完整或被截断，已跳过写入上下文 (len=%d)", len(rawFallback))
+						mw.showStatusOnTargetColored(rect, true, "输出被截断或格式异常（已跳过）", statusDotRed)
+						return false
+					}
+					hud := mw.Renderer.RenderSubtitleHUD(rect.Dx(), rect.Dy(), img, rawFallback, opts)
+					if hud != nil {
+						_ = mw.Overlay.Show(rect, hud)
+						mw.storeLastOverlay(rect, hud, anchorHWND)
+					}
+					mw.appendHistory("", rawFallback)
+					return true
+				}
+				if fromAutoWatch {
+					mw.Overlay.Hide()
+				} else {
+					mw.showStatusOnTargetColored(rect, true, "未检测到有效台词", statusDotAmber)
+				}
+				return true
+			}
+		}
+
+		imgBytes, mime, imgW, imgH, err := utils.PrepareImageForLLM(sendImg, configs.Setting.LLM.MaxImageEdge)
+		if err != nil {
+			haltLoading()
+			logHelper.Error("图像编码失败: %v", err)
+			mw.showStatusOnTargetColored(rect, true, fmt.Sprintf("图像编码失败: %v", err), statusDotRed)
+			return false
+		}
+		if !mw.isCurrentSeq(seq) {
+			return false
+		}
+
 		var streamedBlocks []llm.RegionBlock
 		onBlock := func(blk llm.RegionBlock) {
 			if !mw.isCurrentSeq(seq) || errors.Is(ctx.Err(), context.Canceled) {
@@ -558,6 +670,17 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			mw.showStatusOnTargetColored(rect, true, "未检测到文字", statusDotAmber)
 		}
 		return true
+	}
+
+	imgBytes, mime, _, _, err := utils.PrepareImageForLLM(sendImg, configs.Setting.LLM.MaxImageEdge)
+	if err != nil {
+		haltLoading()
+		logHelper.Error("图像编码失败: %v", err)
+		mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("图像编码失败: %v", err), statusDotRed)
+		return false
+	}
+	if !mw.isCurrentSeq(seq) {
+		return false
 	}
 
 	// 模式二/三：流式字幕覆盖或独立译文窗口
@@ -733,6 +856,59 @@ func remapRegionBoxes(blocks []llm.RegionBlock, contentRect, fullBounds image.Re
 		}
 		nb.Box = [4]int{clamp(x1), clamp(y1), clamp(x2), clamp(y2)}
 		out[i] = nb
+	}
+	return out
+}
+
+func buildIDToNormalizedBoxes(detected []detector.Box, contentRect, fullBounds image.Rectangle) map[int][4]int {
+	out := make(map[int][4]int, len(detected))
+	if len(detected) == 0 || fullBounds.Empty() {
+		return out
+	}
+	fw := float64(fullBounds.Dx())
+	fh := float64(fullBounds.Dy())
+	ox := float64(contentRect.Min.X - fullBounds.Min.X)
+	oy := float64(contentRect.Min.Y - fullBounds.Min.Y)
+	clamp := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > 1000 {
+			return 1000
+		}
+		return v
+	}
+	for _, d := range detected {
+		x1 := clamp(int(((ox + float64(d.Rect.Min.X)) * 1000.0 / fw) + 0.5))
+		y1 := clamp(int(((oy + float64(d.Rect.Min.Y)) * 1000.0 / fh) + 0.5))
+		x2 := clamp(int(((ox + float64(d.Rect.Max.X)) * 1000.0 / fw) + 0.5))
+		y2 := clamp(int(((oy + float64(d.Rect.Max.Y)) * 1000.0 / fh) + 0.5))
+		if x2 > x1 && y2 > y1 {
+			out[d.ID] = [4]int{x1, y1, x2, y2}
+		}
+	}
+	return out
+}
+
+func mapIDBlocksToRegions(idBlocks []llm.IDBlock, idToBox map[int][4]int) []llm.RegionBlock {
+	if len(idBlocks) == 0 || len(idToBox) == 0 {
+		return nil
+	}
+	seen := make(map[int]llm.RegionBlock, len(idBlocks))
+	order := make([]int, 0, len(idBlocks))
+	for _, b := range idBlocks {
+		box, ok := idToBox[b.ID]
+		if !ok || strings.TrimSpace(b.Text) == "" {
+			continue
+		}
+		if _, exists := seen[b.ID]; !exists {
+			order = append(order, b.ID)
+		}
+		seen[b.ID] = llm.RegionBlock{Box: box, Text: strings.TrimSpace(b.Text), Original: strings.TrimSpace(b.Original)}
+	}
+	out := make([]llm.RegionBlock, 0, len(order))
+	for _, id := range order {
+		out = append(out, seen[id])
 	}
 	return out
 }

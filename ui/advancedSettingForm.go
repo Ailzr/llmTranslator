@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"llmTranslator/configs"
 	"llmTranslator/langMap"
+	"llmTranslator/pkg/detector"
 	"llmTranslator/pkg/llm"
 	"strconv"
 	"strings"
@@ -318,6 +319,53 @@ func createAdvancedAppForm() *widget.Form {
 	sourceLangCombo := widget.NewSelect(langMap.SourceLangOrder, nil)
 	showRawText := widget.NewCheck("字幕/窗口模式同时显示原文", nil)
 	defaultTray := widget.NewCheck("启动时默认隐藏到系统托盘", nil)
+	useBubbleDetector := widget.NewCheck("启用本地气泡检测器（ogkalu 43.8MB，Set-of-Mark 精准定框）", nil)
+
+	detStatusLabel := widget.NewLabel("")
+	detStatusLabel.Wrapping = fyne.TextWrapWord
+	updateDetStatusLabel := func() {
+		st := detector.GetStatus()
+		switch {
+		case !st.Supported:
+			detStatusLabel.SetText("当前系统暂不支持本地 ONNX 检测（自动使用纯 VLM）")
+		case st.Ready():
+			detStatusLabel.SetText(fmt.Sprintf("已就绪：%s", st.Dir))
+		default:
+			missing := ""
+			if !st.HasModel && !st.HasDLL {
+				missing = "detector_int8.onnx 与 onnxruntime.dll"
+			} else if !st.HasModel {
+				missing = "detector_int8.onnx"
+			} else {
+				missing = "onnxruntime.dll"
+			}
+			detStatusLabel.SetText(fmt.Sprintf("未就绪（缺少 %s），未下载前自动回退纯 VLM", missing))
+		}
+	}
+
+	var downloadDetBtn *widget.Button
+	downloadDetBtn = widget.NewButton("下载 / 校验检测模型", func() {
+		downloadDetBtn.Disable()
+		detStatusLabel.SetText("准备下载...")
+		go func() {
+			defer fyne.Do(func() { downloadDetBtn.Enable() })
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			err := detector.EnsureAssetsDownloaded(ctx, func(msg string) {
+				fyne.Do(func() { detStatusLabel.SetText(msg) })
+			})
+			fyne.Do(func() {
+				if err != nil {
+					detStatusLabel.SetText(fmt.Sprintf("下载失败: %v", err))
+					dialog.ShowError(err, mw.Window)
+					return
+				}
+				updateDetStatusLabel()
+				mw.notifyStateChanged()
+				dialog.ShowInformation("提示", "检测模型与 ONNX Runtime 已就绪，原位替换将自动启用精准定框！", mw.Window)
+			})
+		}()
+	})
 
 	syncFromConfig := func() {
 		opacityEntry.SetText(fmt.Sprintf("%.2f", configs.Setting.AppSetting.OverlayOpacity))
@@ -327,6 +375,8 @@ func createAdvancedAppForm() *widget.Form {
 		sourceLangCombo.SetSelected(langMap.DisplayName(configs.Setting.AppSetting.SourceLang))
 		showRawText.SetChecked(configs.Setting.AppSetting.ShowRawText)
 		defaultTray.SetChecked(configs.Setting.AppSetting.DefaultTray)
+		useBubbleDetector.SetChecked(configs.Setting.AppSetting.UseBubbleDetector)
+		updateDetStatusLabel()
 
 		hk := configs.Setting.HotKey
 		translateEntry.SetText(hk.Translate)
@@ -341,6 +391,8 @@ func createAdvancedAppForm() *widget.Form {
 	mw.addStateListener(syncFromConfig)
 
 	form.AppendItem(widget.NewFormItem("源语言提示", sourceLangCombo))
+	form.AppendItem(widget.NewFormItem("气泡检测器", useBubbleDetector))
+	form.AppendItem(widget.NewFormItem("检测模型状态", container.NewBorder(nil, nil, nil, downloadDetBtn, detStatusLabel)))
 	form.AppendItem(widget.NewFormItem("覆盖层不透明度 (0.5~1)", opacityEntry))
 	form.AppendItem(widget.NewFormItem("字体缩放 (0.7~1.6)", fontScaleEntry))
 	form.AppendItem(widget.NewFormItem("自定义字体路径", fontPathEntry))
@@ -434,6 +486,7 @@ func createAdvancedAppForm() *widget.Form {
 		configs.Setting.AppSetting.SourceLang = srcLang
 		configs.Setting.AppSetting.ShowRawText = showRawText.Checked
 		configs.Setting.AppSetting.DefaultTray = defaultTray.Checked
+		configs.Setting.AppSetting.UseBubbleDetector = useBubbleDetector.Checked
 		configs.WriteSettingToFile()
 
 		UnregisterAllHotKey()
