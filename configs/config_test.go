@@ -78,6 +78,11 @@ func TestNormalizeConfigMigratesLegacyV1(t *testing.T) {
 	if cfg.AppSetting.SceneMode != SceneModeAuto || cfg.Capture.HasFocusRect {
 		t.Fatalf("unexpected scene normalization: mode=%q hasFocus=%v", cfg.AppSetting.SceneMode, cfg.Capture.HasFocusRect)
 	}
+	cfg.LLM.ThinkingMode = "invalid_thinking"
+	NormalizeConfig(&cfg)
+	if cfg.LLM.ThinkingMode != ThinkingModeOff {
+		t.Fatalf("expected invalid thinking_mode to fall back to %q, got %q", ThinkingModeOff, cfg.LLM.ThinkingMode)
+	}
 }
 
 func TestWriteAndLoadRoundTrip(t *testing.T) {

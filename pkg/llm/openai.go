@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"llmTranslator/configs"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -47,12 +49,21 @@ func openAIModelsURL(base string) string {
 	return b + "/models"
 }
 
+type thinkingTypeParam struct {
+	Type string `json:"type"`
+}
+
 type openAIChatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []openAIMessage `json:"messages"`
-	Temperature *float32        `json:"temperature,omitempty"`
-	MaxTokens   int             `json:"max_tokens,omitempty"`
-	Stream      bool            `json:"stream"`
+	Model              string             `json:"model"`
+	Messages           []openAIMessage    `json:"messages"`
+	Temperature        *float32           `json:"temperature,omitempty"`
+	MaxTokens          int                `json:"max_tokens,omitempty"`
+	Stream             bool               `json:"stream"`
+	ReasoningEffort    string             `json:"reasoning_effort,omitempty"`
+	EnableThinking     *bool              `json:"enable_thinking,omitempty"`
+	ThinkingBudget     int                `json:"thinking_budget,omitempty"`
+	Thinking           *thinkingTypeParam `json:"thinking,omitempty"`
+	ChatTemplateKwargs map[string]any     `json:"chat_template_kwargs,omitempty"`
 }
 
 type openAIMessage struct {
@@ -138,6 +149,7 @@ func (c *OpenAIClient) Chat(ctx context.Context, req Request) (string, error) {
 		MaxTokens:   maxTokens,
 		Stream:      req.Stream,
 	}
+	applyOpenAIThinking(&payload, baseURL, req.ThinkingMode)
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -302,4 +314,76 @@ func (c *OpenAIClient) TestConnection(ctx context.Context) error {
 		Stream:      false,
 	})
 	return pingErr
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func isLocalEndpoint(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	return false
+}
+
+func applyOpenAIThinking(payload *openAIChatRequest, baseURL, mode string) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	switch m {
+	case ThinkingOff, ThinkingLow, ThinkingMedium, ThinkingHigh:
+	default:
+		// default 或空值：不附加任何非标准字段，完全跟随服务端默认行为。
+		return
+	}
+
+	lowerURL := strings.ToLower(baseURL)
+	switch {
+	case strings.Contains(lowerURL, "deepseek.com"):
+		if m == ThinkingOff {
+			payload.Thinking = &thinkingTypeParam{Type: "disabled"}
+			return
+		}
+		payload.Thinking = &thinkingTypeParam{Type: "enabled"}
+		if m == ThinkingLow {
+			payload.ReasoningEffort = "low"
+		} else {
+			// DeepSeek OpenAI 接口仅接受 low / high / max，将 medium 映射为 high 避免 400。
+			payload.ReasoningEffort = "high"
+		}
+	case strings.Contains(lowerURL, "dashscope"):
+		if m == ThinkingOff {
+			payload.EnableThinking = boolPtr(false)
+			return
+		}
+		payload.EnableThinking = boolPtr(true)
+		switch m {
+		case ThinkingLow:
+			payload.ThinkingBudget = 512
+		case ThinkingMedium:
+			payload.ThinkingBudget = 2048
+		case ThinkingHigh:
+			payload.ThinkingBudget = 4096
+		}
+	case isLocalEndpoint(baseURL):
+		// Strata / llama.cpp / vLLM / SGLang：同时传入标准 reasoning_effort 与 chat_template_kwargs 以确保 Qwen 等混合思考模型准确开关。
+		if m == ThinkingOff {
+			payload.ReasoningEffort = "none"
+			payload.ChatTemplateKwargs = map[string]any{"enable_thinking": false}
+			return
+		}
+		payload.ReasoningEffort = m
+		payload.ChatTemplateKwargs = map[string]any{"enable_thinking": true}
+	default:
+		if m == ThinkingOff {
+			payload.ReasoningEffort = "none"
+			return
+		}
+		payload.ReasoningEffort = m
+	}
 }

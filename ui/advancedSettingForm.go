@@ -63,6 +63,7 @@ func createAdvancedLLMForm() *widget.Form {
 	timeoutEntry := widget.NewEntry()
 	contextTurnsEntry := widget.NewEntry()
 	maxEdgeEntry := widget.NewEntry()
+	thinkingSelect := widget.NewSelect(thinkingModeOptions, nil)
 	sysPromptEntry := widget.NewMultiLineEntry()
 	sysPromptEntry.Wrapping = fyne.TextWrapWord
 	sysPromptEntry.SetMinRowsVisible(3)
@@ -104,6 +105,7 @@ func createAdvancedLLMForm() *widget.Form {
 		timeoutEntry.SetText(strconv.Itoa(configs.Setting.LLM.MaxResponseTime))
 		contextTurnsEntry.SetText(strconv.Itoa(configs.Setting.LLM.ContextTurns))
 		maxEdgeEntry.SetText(strconv.Itoa(configs.Setting.LLM.MaxImageEdge))
+		thinkingSelect.SetSelected(thinkingModeToLabel(configs.Setting.LLM.ThinkingMode))
 		sysPromptEntry.SetText(configs.Setting.LLM.SystemPrompt)
 	}
 
@@ -238,6 +240,7 @@ func createAdvancedLLMForm() *widget.Form {
 	form.AppendItem(widget.NewFormItem("超时 (秒)", timeoutEntry))
 	form.AppendItem(widget.NewFormItem("上下文轮数", contextTurnsEntry))
 	form.AppendItem(widget.NewFormItem("图片最大边长", maxEdgeEntry))
+	form.AppendItem(widget.NewFormItem("思考模式", thinkingSelect))
 	form.AppendItem(widget.NewFormItem("补充提示词", sysPromptEntry))
 
 	form.SubmitText = "保存模型参数"
@@ -284,6 +287,7 @@ func createAdvancedLLMForm() *widget.Form {
 		configs.Setting.LLM.MaxResponseTime = timeoutSec
 		configs.Setting.LLM.ContextTurns = ctxTurns
 		configs.Setting.LLM.MaxImageEdge = maxEdge
+		configs.Setting.LLM.ThinkingMode = labelToThinkingMode(thinkingSelect.Selected)
 		configs.Setting.LLM.SystemPrompt = strings.TrimSpace(sysPromptEntry.Text)
 		configs.WriteSettingToFile()
 

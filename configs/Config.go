@@ -30,6 +30,12 @@ const (
 	SceneModeManga = "manga"
 	SceneModeGame  = "game"
 
+	ThinkingModeDefault = "default"
+	ThinkingModeOff     = "off"
+	ThinkingModeLow     = "low"
+	ThinkingModeMedium  = "medium"
+	ThinkingModeHigh    = "high"
+
 	CurrentConfigVersion = "2.2.0"
 )
 
@@ -87,6 +93,7 @@ type LLM struct {
 	SystemPrompt    string       `json:"system_prompt"`
 	ContextTurns    int          `json:"context_turns"`
 	MaxImageEdge    int          `json:"max_image_edge"`
+	ThinkingMode    string       `json:"thinking_mode"`
 }
 
 type UI struct {
@@ -197,6 +204,7 @@ func DefaultConfig() Config {
 			SystemPrompt:    "",
 			ContextTurns:    3,
 			MaxImageEdge:    1600,
+			ThinkingMode:    ThinkingModeOff,
 		},
 		UI: UI{
 			Theme: "dark",
@@ -272,6 +280,12 @@ func NormalizeConfig(cfg *Config) {
 	}
 	if cfg.LLM.MaxImageEdge < 512 {
 		cfg.LLM.MaxImageEdge = defaults.LLM.MaxImageEdge
+	}
+
+	switch cfg.LLM.ThinkingMode {
+	case ThinkingModeDefault, ThinkingModeOff, ThinkingModeLow, ThinkingModeMedium, ThinkingModeHigh:
+	default:
+		cfg.LLM.ThinkingMode = defaults.LLM.ThinkingMode
 	}
 
 	if cfg.UI.Theme == "" {

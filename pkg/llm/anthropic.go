@@ -47,13 +47,24 @@ func anthropicModelsURL(base string) string {
 	return b + "/v1/models"
 }
 
+type anthropicThinkingParam struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort,omitempty"`
+}
+
 type anthropicRequest struct {
-	Model       string             `json:"model"`
-	System      string             `json:"system,omitempty"`
-	Messages    []anthropicMessage `json:"messages"`
-	MaxTokens   int                `json:"max_tokens"`
-	Temperature *float32           `json:"temperature,omitempty"`
-	Stream      bool               `json:"stream"`
+	Model        string                  `json:"model"`
+	System       string                  `json:"system,omitempty"`
+	Messages     []anthropicMessage      `json:"messages"`
+	MaxTokens    int                     `json:"max_tokens"`
+	Temperature  *float32                `json:"temperature,omitempty"`
+	Stream       bool                    `json:"stream"`
+	Thinking     *anthropicThinkingParam `json:"thinking,omitempty"`
+	OutputConfig *anthropicOutputConfig  `json:"output_config,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -159,6 +170,7 @@ func (c *AnthropicClient) Chat(ctx context.Context, req Request) (string, error)
 		Temperature: &temp,
 		Stream:      req.Stream,
 	}
+	applyAnthropicThinking(&payload, baseURL, req.ThinkingMode)
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -314,4 +326,44 @@ func (c *AnthropicClient) TestConnection(ctx context.Context) error {
 		Stream:      false,
 	})
 	return err
+}
+
+func applyAnthropicThinking(payload *anthropicRequest, baseURL, mode string) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	switch m {
+	case ThinkingOff, ThinkingLow, ThinkingMedium, ThinkingHigh:
+	default:
+		return
+	}
+
+	if m == ThinkingOff {
+		payload.Thinking = &anthropicThinkingParam{Type: "disabled"}
+		return
+	}
+
+	// 开启思考模式时省略固定 temperature，避免官方/兼容端点因 temperature != 1 返回 400。
+	payload.Temperature = nil
+	lowerURL := strings.ToLower(baseURL)
+	if strings.Contains(lowerURL, "api.anthropic.com") {
+		payload.Thinking = &anthropicThinkingParam{Type: "adaptive"}
+		payload.OutputConfig = &anthropicOutputConfig{Effort: m}
+		return
+	}
+
+	budget := 2048
+	switch m {
+	case ThinkingLow:
+		budget = 1024
+	case ThinkingMedium:
+		budget = 2048
+	case ThinkingHigh:
+		budget = 4096
+	}
+	if payload.MaxTokens <= budget {
+		payload.MaxTokens = budget + 1024
+	}
+	payload.Thinking = &anthropicThinkingParam{
+		Type:         "enabled",
+		BudgetTokens: budget,
+	}
 }

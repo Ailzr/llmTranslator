@@ -65,6 +65,7 @@ func baseRequest(mode string) Request {
 		ShowRawText:  cfg.AppSetting.ShowRawText,
 		Temperature:  cfg.LLM.Temperature,
 		MaxTokens:    maxTokens,
+		ThinkingMode: cfg.LLM.ThinkingMode,
 	}
 }
 

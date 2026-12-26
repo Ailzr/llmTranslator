@@ -97,6 +97,9 @@ func ClassifyScene(ctx context.Context, imgData []byte, mime string, imgW, imgH 
 	if req.MaxTokens > 512 || req.MaxTokens <= 0 {
 		req.MaxTokens = 512
 	}
+	if req.ThinkingMode != ThinkingDefault && req.ThinkingMode != "" {
+		req.ThinkingMode = ThinkingOff
+	}
 	req.Stream = false
 
 	var meta strings.Builder

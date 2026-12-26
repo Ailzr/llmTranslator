@@ -110,6 +110,44 @@ func displayModeToCode(label string) string {
 	}
 }
 
+var thinkingModeOptions = []string{
+	"关闭思考（最快，推荐）",
+	"开启 · 低强度",
+	"开启 · 中强度",
+	"开启 · 高强度",
+	"跟随模型默认",
+}
+
+func thinkingModeToLabel(mode string) string {
+	switch mode {
+	case configs.ThinkingModeLow:
+		return "开启 · 低强度"
+	case configs.ThinkingModeMedium:
+		return "开启 · 中强度"
+	case configs.ThinkingModeHigh:
+		return "开启 · 高强度"
+	case configs.ThinkingModeDefault:
+		return "跟随模型默认"
+	default:
+		return "关闭思考（最快，推荐）"
+	}
+}
+
+func labelToThinkingMode(label string) string {
+	switch label {
+	case "开启 · 低强度":
+		return configs.ThinkingModeLow
+	case "开启 · 中强度":
+		return configs.ThinkingModeMedium
+	case "开启 · 高强度":
+		return configs.ThinkingModeHigh
+	case "跟随模型默认":
+		return configs.ThinkingModeDefault
+	default:
+		return configs.ThinkingModeOff
+	}
+}
+
 func createBasicSettingForm() *widget.Form {
 	form := &widget.Form{}
 
@@ -133,6 +171,7 @@ func createBasicSettingForm() *widget.Form {
 
 	targetLangCombo := widget.NewSelect(langMap.TargetLangOrder, nil)
 	modeSelect := widget.NewSelect(displayModeOptions, nil)
+	thinkingSelect := widget.NewSelect(thinkingModeOptions, nil)
 
 	autoSummary := widget.NewLabel("")
 	autoSummary.Wrapping = fyne.TextWrapWord
@@ -183,6 +222,7 @@ func createBasicSettingForm() *widget.Form {
 		loadProfile(selectedID)
 		targetLangCombo.SetSelected(langMap.DisplayName(configs.Setting.AppSetting.TargetLang))
 		modeSelect.SetSelected(displayModeLabel(configs.Setting.AppSetting.DisplayMode))
+		thinkingSelect.SetSelected(thinkingModeToLabel(configs.Setting.LLM.ThinkingMode))
 	}
 
 	profileSelect = widget.NewSelect(profileLabelList(profiles), func(selectedLabel string) {
@@ -251,6 +291,7 @@ func createBasicSettingForm() *widget.Form {
 	form.AppendItem(widget.NewFormItem("API Key", apiKeyEntry))
 	form.AppendItem(widget.NewFormItem("目标语言", targetLangCombo))
 	form.AppendItem(widget.NewFormItem("显示模式", modeSelect))
+	form.AppendItem(widget.NewFormItem("思考模式", thinkingSelect))
 	form.AppendItem(widget.NewFormItem("连接检查", container.NewHBox(testBtn)))
 	form.AppendItem(widget.NewFormItem("当前策略", autoSummary))
 	form.AppendItem(widget.NewFormItem("使用说明", saveHint))
@@ -273,6 +314,7 @@ func createBasicSettingForm() *widget.Form {
 		}
 		configs.UpsertProfile(draft)
 		configs.Setting.LLM.ActiveProfileID = draft.ID
+		configs.Setting.LLM.ThinkingMode = labelToThinkingMode(thinkingSelect.Selected)
 		configs.Setting.AppSetting.TargetLang = dstLang
 		configs.Setting.AppSetting.DisplayMode = displayModeToCode(modeSelect.Selected)
 		configs.WriteSettingToFile()

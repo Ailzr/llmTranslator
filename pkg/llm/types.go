@@ -11,6 +11,12 @@ const (
 	ModeImageReplace    = "image_replace"
 	ModeImageReplaceSoM = "image_replace_som"
 	ModeSceneClassify   = "scene_classify"
+
+	ThinkingDefault = "default"
+	ThinkingOff     = "off"
+	ThinkingLow     = "low"
+	ThinkingMedium  = "medium"
+	ThinkingHigh    = "high"
 )
 
 // HistoryTurn 记录一轮纯文本对话上下文（不重复发送历史图片）。
@@ -33,6 +39,7 @@ type Request struct {
 	History      []HistoryTurn
 	Temperature  float32
 	MaxTokens    int
+	ThinkingMode string
 	Stream       bool
 	OnDelta      func(string)
 }

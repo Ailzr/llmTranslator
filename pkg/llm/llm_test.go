@@ -384,3 +384,71 @@ func TestIDBlockParsers(t *testing.T) {
 		t.Fatalf("unexpected ParseIDBlocks result: ok=%v blocks=%+v", ok, parsed)
 	}
 }
+
+func TestThinkingPayloadMapping(t *testing.T) {
+	temp := float32(0.2)
+
+	// 1. default: omit all thinking parameters.
+	pDef := openAIChatRequest{Model: "m", Temperature: &temp, MaxTokens: 1024}
+	applyOpenAIThinking(&pDef, "http://127.0.0.1:8080/v1", ThinkingDefault)
+	if pDef.ReasoningEffort != "" || pDef.EnableThinking != nil || pDef.Thinking != nil || pDef.ChatTemplateKwargs != nil {
+		t.Fatalf("expected default mode to omit all thinking params, got %+v", pDef)
+	}
+
+	// 2. Strata / local off: send both reasoning_effort=none and chat_template_kwargs.enable_thinking=false.
+	pLocalOff := openAIChatRequest{Model: "strata", Temperature: &temp, MaxTokens: 1024}
+	applyOpenAIThinking(&pLocalOff, "http://127.0.0.1:8090/v1", ThinkingOff)
+	if pLocalOff.ReasoningEffort != "none" || pLocalOff.ChatTemplateKwargs["enable_thinking"] != false {
+		t.Fatalf("unexpected local off payload: %+v", pLocalOff)
+	}
+
+	// 3. DeepSeek OpenAI: thinking.type=disabled on off; medium maps to high.
+	pDSOff := openAIChatRequest{Model: "deepseek-flash"}
+	applyOpenAIThinking(&pDSOff, "https://api.deepseek.com", ThinkingOff)
+	if pDSOff.Thinking == nil || pDSOff.Thinking.Type != "disabled" {
+		t.Fatalf("unexpected DeepSeek off payload: %+v", pDSOff)
+	}
+	pDSMed := openAIChatRequest{Model: "deepseek-flash"}
+	applyOpenAIThinking(&pDSMed, "https://api.deepseek.com", ThinkingMedium)
+	if pDSMed.Thinking == nil || pDSMed.Thinking.Type != "enabled" || pDSMed.ReasoningEffort != "high" {
+		t.Fatalf("unexpected DeepSeek medium payload: %+v", pDSMed)
+	}
+
+	// 4. Aliyun Bailian / DashScope: top-level enable_thinking + thinking_budget.
+	pQOff := openAIChatRequest{Model: "qwen3-vl-plus"}
+	applyOpenAIThinking(&pQOff, "https://dashscope.aliyuncs.com/compatible-mode/v1", ThinkingOff)
+	if pQOff.EnableThinking == nil || *pQOff.EnableThinking != false {
+		t.Fatalf("unexpected DashScope off payload: %+v", pQOff)
+	}
+	pQLow := openAIChatRequest{Model: "qwen3-vl-plus"}
+	applyOpenAIThinking(&pQLow, "https://dashscope.aliyuncs.com/compatible-mode/v1", ThinkingLow)
+	if pQLow.EnableThinking == nil || !*pQLow.EnableThinking || pQLow.ThinkingBudget != 512 {
+		t.Fatalf("unexpected DashScope low payload: %+v", pQLow)
+	}
+
+	// 5. Generic OpenAI remote.
+	pGen := openAIChatRequest{Model: "gpt-4o-mini"}
+	applyOpenAIThinking(&pGen, "https://api.openai.com/v1", ThinkingLow)
+	if pGen.ReasoningEffort != "low" || pGen.ChatTemplateKwargs != nil {
+		t.Fatalf("unexpected generic OpenAI low payload: %+v", pGen)
+	}
+
+	// 6. Anthropic official adaptive thinking + output_config.effort, omits temperature.
+	aOff := anthropicRequest{Model: "claude-sonnet-4-5", Temperature: &temp, MaxTokens: 1024}
+	applyAnthropicThinking(&aOff, "https://api.anthropic.com", ThinkingOff)
+	if aOff.Thinking == nil || aOff.Thinking.Type != "disabled" {
+		t.Fatalf("unexpected Anthropic off payload: %+v", aOff)
+	}
+	aHigh := anthropicRequest{Model: "claude-sonnet-4-5", Temperature: &temp, MaxTokens: 1024}
+	applyAnthropicThinking(&aHigh, "https://api.anthropic.com", ThinkingHigh)
+	if aHigh.Thinking == nil || aHigh.Thinking.Type != "adaptive" || aHigh.OutputConfig == nil || aHigh.OutputConfig.Effort != "high" || aHigh.Temperature != nil {
+		t.Fatalf("unexpected Anthropic official high payload: %+v", aHigh)
+	}
+
+	// 7. Anthropic compatible (DeepSeek/DashScope): enabled + budget_tokens, auto-bumps max_tokens.
+	aCompat := anthropicRequest{Model: "deepseek-flash", Temperature: &temp, MaxTokens: 1024}
+	applyAnthropicThinking(&aCompat, "https://api.deepseek.com/anthropic", ThinkingHigh)
+	if aCompat.Thinking == nil || aCompat.Thinking.Type != "enabled" || aCompat.Thinking.BudgetTokens != 4096 || aCompat.MaxTokens <= 4096 || aCompat.Temperature != nil {
+		t.Fatalf("unexpected Anthropic compat high payload: %+v", aCompat)
+	}
+}
