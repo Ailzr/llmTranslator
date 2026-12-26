@@ -6,12 +6,14 @@ import (
 	"image/color"
 	"llmTranslator/configs"
 	"llmTranslator/pkg/llm"
+	"llmTranslator/utils"
 	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -29,11 +31,75 @@ func displayModeLabel(mode string) string {
 	}
 }
 
+func formatCaptureTargetSummary() string {
+	c := configs.Setting.Capture
+	if c.Mode == configs.CaptureModeWindow && (c.WindowTitle != "" || c.WindowClass != "") {
+		label := c.WindowTitle
+		if label == "" {
+			label = c.WindowClass
+		}
+		if c.HasSubRect {
+			return fmt.Sprintf("窗口源（跟随子区域）：%s", label)
+		}
+		return fmt.Sprintf("窗口源（跟随移动/缩放）：%s", label)
+	}
+	rect := FixedCaptureRect()
+	if !rect.Empty() {
+		return fmt.Sprintf("固定区域：(%d, %d) - (%d, %d) [%dx%d]", rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y, rect.Dx(), rect.Dy())
+	}
+	return fmt.Sprintf("未绑定（可在下方选窗口，或按 %s 准星选窗/框选）", configs.Setting.HotKey.Capture)
+}
+
 func createHomeForm() *widget.Form {
 	statusLabel := widget.NewLabel("")
 	statusLabel.Wrapping = fyne.TextWrapWord
 
 	connStatus := canvas.NewText("", theme.Color(theme.ColorNameForeground))
+
+	var cachedWindows []utils.WindowInfo
+	windowSelect := widget.NewSelect(nil, nil)
+	windowSelect.PlaceHolder = "点击刷新获取当前窗口列表"
+
+	refreshWindows := func() {
+		list, err := utils.ListCapturableWindows()
+		if err != nil {
+			cachedWindows = nil
+			windowSelect.Options = nil
+			windowSelect.PlaceHolder = err.Error()
+			windowSelect.Refresh()
+			return
+		}
+		cachedWindows = list
+		labels := make([]string, len(list))
+		for i, w := range list {
+			labels[i] = fmt.Sprintf("%d. %s", i+1, w.DisplayLabel())
+		}
+		windowSelect.Options = labels
+		if len(labels) == 0 {
+			windowSelect.PlaceHolder = "未检测到可捕捉窗口"
+		} else {
+			windowSelect.PlaceHolder = fmt.Sprintf("请选择窗口（共 %d 个）", len(labels))
+		}
+		windowSelect.ClearSelected()
+		windowSelect.Refresh()
+	}
+
+	bindSelectedBtn := widget.NewButton("绑定选中窗口", func() {
+		idx := windowSelect.SelectedIndex()
+		if idx < 0 || idx >= len(cachedWindows) {
+			dialog.ShowInformation("提示", "请先刷新并在下拉框中选择一个目标窗口", mw.Window)
+			return
+		}
+		mw.BindWindowTarget(cachedWindows[idx])
+	})
+
+	refreshWinBtn := widget.NewButton("刷新", refreshWindows)
+	pickBtn := widget.NewButton("准星选窗 / 框选", func() {
+		mw.CaptureAndSaveSelection()
+	})
+	clearBindBtn := widget.NewButton("清除绑定", func() {
+		mw.ClearCaptureTarget()
+	})
 
 	refreshStatus := func() {
 		profile, ok := configs.ActiveProfile()
@@ -53,32 +119,26 @@ func createHomeForm() *widget.Form {
 		if mw.autoWatchActive.Load() {
 			watchDesc = "运行中"
 		}
-		rect := FixedCaptureRect()
-		rectDesc := "未设置（按 Ctrl+Shift+O 框选）"
-		if !rect.Empty() {
-			rectDesc = fmt.Sprintf("(%d, %d) - (%d, %d) [%dx%d]", rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y, rect.Dx(), rect.Dy())
-		}
 		statusLabel.SetText(fmt.Sprintf(
-			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n固定选区：%s\n自动监测：%s | 上下文记忆：%d 轮",
+			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮",
 			profileDesc,
 			displayModeLabel(configs.Setting.AppSetting.DisplayMode),
 			overlayDesc,
-			rectDesc,
+			formatCaptureTargetSummary(),
 			watchDesc,
 			mw.HistoryCount(),
 		))
 	}
 
-	mw.stateMu.Lock()
-	mw.onStateChanged = refreshStatus
-	mw.stateMu.Unlock()
+	mw.addStateListener(refreshStatus)
 	refreshStatus()
+	refreshWindows()
 
 	var testBtn *widget.Button
 	testBtn = widget.NewButton("测试当前接口", func() {
 		profile, ok := configs.ActiveProfile()
 		if !ok {
-			connStatus.Text = "请先配置接口"
+			connStatus.Text = "请先在「基础设置」配置接口"
 			connStatus.Color = color.NRGBA{R: 0xc0, A: 0xff}
 			connStatus.Refresh()
 			return
@@ -117,8 +177,8 @@ func createHomeForm() *widget.Form {
 	})
 
 	translateInput := widget.NewMultiLineEntry()
-	translateInput.SetPlaceHolder("输入需要翻译的文本（流式输出）")
-	translateInput.SetMinRowsVisible(4)
+	translateInput.SetPlaceHolder("输入需要翻译的文本（流式输出测试）")
+	translateInput.SetMinRowsVisible(3)
 
 	translateText := widget.NewLabel("")
 	translateText.Wrapping = fyne.TextWrapWord
@@ -172,10 +232,12 @@ func createHomeForm() *widget.Form {
 	return &widget.Form{
 		Items: []*widget.FormItem{
 			{Text: "运行状态", Widget: statusLabel},
+			{Text: "窗口捕捉源", Widget: container.NewBorder(nil, nil, nil, refreshWinBtn, windowSelect)},
+			{Text: "绑定操作", Widget: container.NewGridWithColumns(3, bindSelectedBtn, pickBtn, clearBindBtn)},
 			{Text: "快捷控制", Widget: container.NewGridWithColumns(2, watchBtn, overlayBtn)},
 			{Text: "连接与记忆", Widget: container.NewGridWithColumns(2, testBtn, clearHistoryBtn)},
 			{Text: "连接状态", Widget: connStatus},
-			{Text: "输入文本", Widget: translateInput},
+			{Text: "文本测试", Widget: translateInput},
 			{Text: "操作", Widget: container.NewGridWithColumns(2, translateBtn, copyBtn)},
 			{Text: "翻译结果", Widget: translateText},
 		},

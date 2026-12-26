@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"llmTranslator/logHelper"
+	"llmTranslator/utils"
 	"math"
 	"runtime"
 	"sync"
@@ -13,52 +14,49 @@ import (
 	"syscall"
 	"unsafe"
 
-	"fyne.io/fyne/v2"
 	"golang.org/x/sys/windows"
 )
 
 const (
-	capWsPopup        = 0x80000000
-	capWsExTopmost    = 0x00000008
-	capWsExToolWindow = 0x00000080
-	capSwShow         = 5
-	capHwndTopmost    = ^uintptr(0) // (HWND)-1
-	capSwpShowWindow  = 0x0040
+	pickWsPopup       = 0x80000000
+	pickWsExLayered   = 0x00080000
+	pickWsExTopmost   = 0x00000008
+	pickWsExToolWin   = 0x00000080
+	pickSwShow        = 5
+	pickHwndTopmost   = ^uintptr(0) // (HWND)-1
+	pickSwpShowWindow = 0x0040
+	pickUlwAlpha      = 0x00000002
+	pickAcSrcOver     = 0x00
+	pickAcSrcAlpha    = 0x01
 
-	capWmDestroy        = 0x0002
-	capWmPaint          = 0x000F
-	capWmClose          = 0x0010
-	capWmEraseBkgnd     = 0x0014
-	capWmKeyDown        = 0x0100
-	capWmMouseMove      = 0x0200
-	capWmLButtonDown    = 0x0201
-	capWmLButtonUp      = 0x0202
-	capWmRButtonUp      = 0x0205
-	capWmCaptureChanged = 0x0215
-	capWmDpiChanged     = 0x02E0
-	capWmAppClose       = 0x8001
-	capWmAppConfirm     = 0x8002
+	pickWmDestroy        = 0x0002
+	pickWmPaint          = 0x000F
+	pickWmClose          = 0x0010
+	pickWmEraseBkgnd     = 0x0014
+	pickWmKeyDown        = 0x0100
+	pickWmMouseMove      = 0x0200
+	pickWmLButtonDown    = 0x0201
+	pickWmLButtonUp      = 0x0202
+	pickWmRButtonUp      = 0x0205
+	pickWmCaptureChanged = 0x0215
+	pickWmDpiChanged     = 0x02E0
+	pickWmAppClose       = 0x8001
 
-	capVkEscape       = 0x1B
-	capIdcCross       = 32515
-	capSrcCopy        = 0x00CC0020
-	capDibRGBColors   = 0
-	capBiRGB          = 0
-	capPsSolid        = 0
-	capNullBrush      = 5
-	capDefaultGuiFont = 17
-	capTransparentBk  = 1
+	pickVkEscape       = 0x1B
+	pickIdcCross       = 32515
+	pickDibRGBColors   = 0
+	pickBiRGB          = 0
+	pickDefaultGuiFont = 17
+	pickTransparentBk  = 1
 
-	capDtCenter     = 0x00000001
-	capDtVCenter    = 0x00000004
-	capDtSingleLine = 0x00000020
-	capDtNoPrefix   = 0x00000800
+	pickDtCenter     = 0x00000001
+	pickDtVCenter    = 0x00000004
+	pickDtSingleLine = 0x00000020
+	pickDtCalcRect   = 0x00000400
+	pickDtNoPrefix   = 0x00000800
 
-	capMbYesNo         = 0x00000004
-	capMbIconQuestion  = 0x00000020
-	capMbSetForeground = 0x00010000
-	capMbTopmost       = 0x00040000
-	capIdYes           = 6
+	pickPillMaxW = 640
+	pickPillH    = 32
 )
 
 var (
@@ -66,76 +64,71 @@ var (
 	uiGdi32    = windows.NewLazySystemDLL("gdi32.dll")
 	uiKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procCapRegisterClassExW     = uiUser32.NewProc("RegisterClassExW")
-	procCapCreateWindowExW      = uiUser32.NewProc("CreateWindowExW")
-	procCapDefWindowProcW       = uiUser32.NewProc("DefWindowProcW")
-	procCapDestroyWindow        = uiUser32.NewProc("DestroyWindow")
-	procCapShowWindow           = uiUser32.NewProc("ShowWindow")
-	procCapUpdateWindow         = uiUser32.NewProc("UpdateWindow")
-	procCapSetWindowPos         = uiUser32.NewProc("SetWindowPos")
-	procCapSetForegroundWindow  = uiUser32.NewProc("SetForegroundWindow")
-	procCapSetFocus             = uiUser32.NewProc("SetFocus")
-	procCapGetDC                = uiUser32.NewProc("GetDC")
-	procCapReleaseDC            = uiUser32.NewProc("ReleaseDC")
-	procCapBeginPaint           = uiUser32.NewProc("BeginPaint")
-	procCapEndPaint             = uiUser32.NewProc("EndPaint")
-	procCapInvalidateRect       = uiUser32.NewProc("InvalidateRect")
-	procCapFillRect             = uiUser32.NewProc("FillRect")
-	procCapDrawTextW            = uiUser32.NewProc("DrawTextW")
-	procCapSetCapture           = uiUser32.NewProc("SetCapture")
-	procCapReleaseCapture       = uiUser32.NewProc("ReleaseCapture")
-	procCapLoadCursorW          = uiUser32.NewProc("LoadCursorW")
-	procCapMessageBoxW          = uiUser32.NewProc("MessageBoxW")
-	procCapGetMessageW          = uiUser32.NewProc("GetMessageW")
-	procCapTranslateMessage     = uiUser32.NewProc("TranslateMessage")
-	procCapDispatchMessageW     = uiUser32.NewProc("DispatchMessageW")
-	procCapPostMessageW         = uiUser32.NewProc("PostMessageW")
-	procCapPostQuitMessage      = uiUser32.NewProc("PostQuitMessage")
-	procCapSetThreadDpiAwareCtx = uiUser32.NewProc("SetThreadDpiAwarenessContext")
+	procPickRegisterClassExW     = uiUser32.NewProc("RegisterClassExW")
+	procPickCreateWindowExW      = uiUser32.NewProc("CreateWindowExW")
+	procPickDefWindowProcW       = uiUser32.NewProc("DefWindowProcW")
+	procPickDestroyWindow        = uiUser32.NewProc("DestroyWindow")
+	procPickShowWindow           = uiUser32.NewProc("ShowWindow")
+	procPickSetWindowPos         = uiUser32.NewProc("SetWindowPos")
+	procPickUpdateLayeredWindow  = uiUser32.NewProc("UpdateLayeredWindow")
+	procPickSetForegroundWindow  = uiUser32.NewProc("SetForegroundWindow")
+	procPickSetFocus             = uiUser32.NewProc("SetFocus")
+	procPickGetDC                = uiUser32.NewProc("GetDC")
+	procPickReleaseDC            = uiUser32.NewProc("ReleaseDC")
+	procPickDrawTextW            = uiUser32.NewProc("DrawTextW")
+	procPickSetCapture           = uiUser32.NewProc("SetCapture")
+	procPickReleaseCapture       = uiUser32.NewProc("ReleaseCapture")
+	procPickLoadCursorW          = uiUser32.NewProc("LoadCursorW")
+	procPickGetMessageW          = uiUser32.NewProc("GetMessageW")
+	procPickTranslateMessage     = uiUser32.NewProc("TranslateMessage")
+	procPickDispatchMessageW     = uiUser32.NewProc("DispatchMessageW")
+	procPickPostMessageW         = uiUser32.NewProc("PostMessageW")
+	procPickPostQuitMessage      = uiUser32.NewProc("PostQuitMessage")
+	procPickSetThreadDpiAwareCtx = uiUser32.NewProc("SetThreadDpiAwarenessContext")
 
-	procCapCreateCompatibleDC = uiGdi32.NewProc("CreateCompatibleDC")
-	procCapDeleteDC           = uiGdi32.NewProc("DeleteDC")
-	procCapCreateDIBSection   = uiGdi32.NewProc("CreateDIBSection")
-	procCapSelectObject       = uiGdi32.NewProc("SelectObject")
-	procCapDeleteObject       = uiGdi32.NewProc("DeleteObject")
-	procCapBitBlt             = uiGdi32.NewProc("BitBlt")
-	procCapCreatePen          = uiGdi32.NewProc("CreatePen")
-	procCapCreateSolidBrush   = uiGdi32.NewProc("CreateSolidBrush")
-	procCapGetStockObject     = uiGdi32.NewProc("GetStockObject")
-	procCapRectangle          = uiGdi32.NewProc("Rectangle")
-	procCapSetBkMode          = uiGdi32.NewProc("SetBkMode")
-	procCapSetTextColor       = uiGdi32.NewProc("SetTextColor")
+	procPickCreateCompatibleDC = uiGdi32.NewProc("CreateCompatibleDC")
+	procPickDeleteDC           = uiGdi32.NewProc("DeleteDC")
+	procPickCreateDIBSection   = uiGdi32.NewProc("CreateDIBSection")
+	procPickSelectObject       = uiGdi32.NewProc("SelectObject")
+	procPickDeleteObject       = uiGdi32.NewProc("DeleteObject")
+	procPickSetBkMode          = uiGdi32.NewProc("SetBkMode")
+	procPickSetTextColor       = uiGdi32.NewProc("SetTextColor")
+	procPickGetStockObject     = uiGdi32.NewProc("GetStockObject")
+	procPickGdiFlush           = uiGdi32.NewProc("GdiFlush")
 
-	procCapGetModuleHandleW = uiKernel32.NewProc("GetModuleHandleW")
+	procPickGetModuleHandleW = uiKernel32.NewProc("GetModuleHandleW")
 
-	captureClassOnce sync.Once
-	captureClassErr  error
-	captureWndProc   uintptr
-	captureRegistry  sync.Map // hwnd(uintptr) -> *winCaptureSelector
+	pickerClassOnce sync.Once
+	pickerClassErr  error
+	pickerWndProc   uintptr
+	pickerRegistry  sync.Map // hwnd(uintptr) -> *winLivePicker
 )
 
-type capWinPoint struct {
+type pickPoint struct {
 	X int32
 	Y int32
 }
 
-type capWinRect struct {
+type pickSize struct {
+	CX int32
+	CY int32
+}
+
+type pickRect struct {
 	Left   int32
 	Top    int32
 	Right  int32
 	Bottom int32
 }
 
-type capWinPaintStruct struct {
-	HDC         uintptr
-	FErase      int32
-	RcPaint     capWinRect
-	FRestore    int32
-	FIncUpdate  int32
-	RgbReserved [32]byte
+type pickBlendFunc struct {
+	BlendOp             byte
+	BlendFlags          byte
+	SourceConstantAlpha byte
+	AlphaFormat         byte
 }
 
-type capWinBitmapInfoHeader struct {
+type pickBitmapInfoHeader struct {
 	BiSize          uint32
 	BiWidth         int32
 	BiHeight        int32
@@ -149,12 +142,12 @@ type capWinBitmapInfoHeader struct {
 	BiClrImportant  uint32
 }
 
-type capWinBitmapInfo struct {
-	BmiHeader capWinBitmapInfoHeader
+type pickBitmapInfo struct {
+	BmiHeader pickBitmapInfoHeader
 	BmiColors [1]uint32
 }
 
-type capWinClassExW struct {
+type pickClassExW struct {
 	CbSize        uint32
 	Style         uint32
 	LpfnWndProc   uintptr
@@ -169,43 +162,40 @@ type capWinClassExW struct {
 	HIconSm       uintptr
 }
 
-type capWinMsg struct {
+type pickMsg struct {
 	Hwnd     uintptr
 	Message  uint32
 	WParam   uintptr
 	LParam   uintptr
 	Time     uint32
-	Pt       capWinPoint
+	Pt       pickPoint
 	LPrivate uint32
 }
 
-type winCaptureSelector struct {
-	req  captureRequest
-	hwnd atomic.Uintptr
-	winW int
-	winH int
-	imgW int
-	imgH int
+type winLivePicker struct {
+	req          capturePickRequest
+	hwnd         atomic.Uintptr
+	targetBounds image.Rectangle
+	winW         int
+	winH         int
+	windows      []utils.WindowInfo
 
-	srcDC     uintptr
-	dimDC     uintptr
-	backDC    uintptr
-	greenPen  uintptr
-	pillBrush uintptr
-	nullBrush uintptr
-	uiFont    uintptr
+	screenDC uintptr
+	layerDC  uintptr
+	layerBuf []byte
+	pillDC   uintptr
+	pillBuf  []byte
+	uiFont   uintptr
 
-	startX         int
-	startY         int
-	currX          int
-	currY          int
-	selecting      bool
-	submitted      bool
-	confirming     bool
-	hasResult      bool
-	selectedLocal  image.Rectangle
-	selectedScreen image.Rectangle
-
+	hovered    *utils.WindowInfo
+	startX     int
+	startY     int
+	currX      int
+	currY      int
+	dragging   bool
+	submitted  bool
+	hasResult  bool
+	pickResult capturePickResult
 	superseded atomic.Bool
 	closed     atomic.Bool
 }
@@ -216,314 +206,327 @@ func extractMouseXY(lParam uintptr) (int, int) {
 	return x, y
 }
 
-func ensureCaptureClass(hInst uintptr, className *uint16) error {
-	captureClassOnce.Do(func() {
-		captureWndProc = syscall.NewCallback(captureSelectorWndProc)
-		cursor, _, _ := procCapLoadCursorW.Call(0, uintptr(capIdcCross))
-		wc := capWinClassExW{
-			CbSize:        uint32(unsafe.Sizeof(capWinClassExW{})),
-			LpfnWndProc:   captureWndProc,
+func ensurePickerClass(hInst uintptr, className *uint16) error {
+	pickerClassOnce.Do(func() {
+		pickerWndProc = syscall.NewCallback(livePickerWndProc)
+		cursor, _, _ := procPickLoadCursorW.Call(0, uintptr(pickIdcCross))
+		wc := pickClassExW{
+			CbSize:        uint32(unsafe.Sizeof(pickClassExW{})),
+			LpfnWndProc:   pickerWndProc,
 			HInstance:     hInst,
 			HCursor:       cursor,
-			HbrBackground: 0, // 禁止系统擦除背景，避免首帧黑/白屏闪烁
+			HbrBackground: 0,
 			LpszClassName: className,
 		}
-		ret, _, callErr := procCapRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		ret, _, callErr := procPickRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 		if ret == 0 {
-			captureClassErr = callErr
+			pickerClassErr = callErr
 		}
 	})
-	return captureClassErr
+	return pickerClassErr
 }
 
-func createDIBSurface(screenDC uintptr, w, h int) (dc, bmp, oldBmp uintptr, bits unsafe.Pointer, err error) {
+func createPickerDIB(screenDC uintptr, w, h int) (dc, bmp, oldBmp uintptr, bits unsafe.Pointer, err error) {
 	byteLen64 := int64(w) * int64(h) * 4
 	if w <= 0 || h <= 0 || byteLen64 <= 0 || byteLen64 > math.MaxInt32 {
-		return 0, 0, 0, nil, fmt.Errorf("位图尺寸无效: %dx%d", w, h)
+		return 0, 0, 0, nil, fmt.Errorf("图层尺寸无效: %dx%d", w, h)
 	}
-	dc, _, callErr := procCapCreateCompatibleDC.Call(screenDC)
+	dc, _, callErr := procPickCreateCompatibleDC.Call(screenDC)
 	if dc == 0 {
 		return 0, 0, 0, nil, fmt.Errorf("CreateCompatibleDC 失败: %v", callErr)
 	}
-	var bi capWinBitmapInfo
-	bi.BmiHeader = capWinBitmapInfoHeader{
-		BiSize:        uint32(unsafe.Sizeof(capWinBitmapInfoHeader{})),
+	var bi pickBitmapInfo
+	bi.BmiHeader = pickBitmapInfoHeader{
+		BiSize:        uint32(unsafe.Sizeof(pickBitmapInfoHeader{})),
 		BiWidth:       int32(w),
 		BiHeight:      -int32(h),
 		BiPlanes:      1,
 		BiBitCount:    32,
-		BiCompression: capBiRGB,
+		BiCompression: pickBiRGB,
 	}
-	bmp, _, callErr = procCapCreateDIBSection.Call(
+	bmp, _, callErr = procPickCreateDIBSection.Call(
 		dc,
 		uintptr(unsafe.Pointer(&bi)),
-		capDibRGBColors,
+		pickDibRGBColors,
 		uintptr(unsafe.Pointer(&bits)),
-		0,
-		0,
+		0, 0,
 	)
 	if bmp == 0 || bits == nil {
 		if bmp != 0 {
-			procCapDeleteObject.Call(bmp)
+			procPickDeleteObject.Call(bmp)
 		}
-		procCapDeleteDC.Call(dc)
+		procPickDeleteDC.Call(dc)
 		return 0, 0, 0, nil, fmt.Errorf("CreateDIBSection 失败: %v", callErr)
 	}
-	oldBmp, _, callErr = procCapSelectObject.Call(dc, bmp)
+	oldBmp, _, callErr = procPickSelectObject.Call(dc, bmp)
 	if oldBmp == 0 {
-		procCapDeleteObject.Call(bmp)
-		procCapDeleteDC.Call(dc)
+		procPickDeleteObject.Call(bmp)
+		procPickDeleteDC.Call(dc)
 		return 0, 0, 0, nil, fmt.Errorf("SelectObject 失败: %v", callErr)
 	}
 	return dc, bmp, oldBmp, bits, nil
 }
 
-func captureSelectorWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
-	if v, ok := captureRegistry.Load(hwnd); ok {
-		s := v.(*winCaptureSelector)
-		switch msg {
-		case capWmEraseBkgnd:
-			return 1
-		case capWmDpiChanged:
-			// 已使用 PER_MONITOR_AWARE_V2 物理像素创建窗口，忽略 DPI 重排防止缩放错位与递归 SetWindowPos。
-			return 0
-		case capWmPaint:
-			s.paint(hwnd)
-			return 0
-		case capWmLButtonDown:
-			if s.submitted {
-				return 0
-			}
-			x, y := extractMouseXY(lParam)
-			s.startX = x
-			s.startY = y
-			s.currX = x
-			s.currY = y
-			s.selecting = true
-			procCapSetCapture.Call(hwnd)
-			procCapInvalidateRect.Call(hwnd, 0, 0)
-			return 0
-		case capWmMouseMove:
-			if !s.selecting || s.submitted {
-				return 0
-			}
-			s.currX, s.currY = extractMouseXY(lParam)
-			procCapInvalidateRect.Call(hwnd, 0, 0)
-			return 0
-		case capWmLButtonUp:
-			if !s.selecting || s.submitted {
-				return 0
-			}
-			s.currX, s.currY = extractMouseXY(lParam)
-			s.selecting = false
-			procCapReleaseCapture.Call()
-
-			sel := normalizeSelectionRect(s.startX, s.startY, s.currX, s.currY, s.winW, s.winH)
-			if sel.Dx() < 5 || sel.Dy() < 5 {
-				procCapInvalidateRect.Call(hwnd, 0, 0)
-				return 0
-			}
-			s.submitted = true
-			procCapInvalidateRect.Call(hwnd, 0, 0)
-			procCapUpdateWindow.Call(hwnd)
-
-			localSel, screenSel := mapSelectionToScreen(
-				sel,
-				fyne.NewSize(float32(s.winW), float32(s.winH)),
-				s.req.targetBounds,
-			)
-			if localSel.Empty() || screenSel.Empty() {
-				s.closeWindow(hwnd)
-				return 0
-			}
-			s.selectedLocal = localSel
-			s.selectedScreen = screenSel
-
-			if s.req.confirm {
-				procCapPostMessageW.Call(hwnd, capWmAppConfirm, 0, 0)
-			} else {
-				s.hasResult = true
-				s.closeWindow(hwnd)
-			}
-			return 0
-		case capWmAppConfirm:
-			if s.closed.Load() || s.superseded.Load() {
-				s.closeWindow(hwnd)
-				return 0
-			}
-			s.confirming = true
-			text, _ := windows.UTF16PtrFromString(fmt.Sprintf("是否使用坐标 %v ？", s.selectedScreen))
-			title, _ := windows.UTF16PtrFromString("确认选区")
-			ret, _, _ := procCapMessageBoxW.Call(
-				hwnd,
-				uintptr(unsafe.Pointer(text)),
-				uintptr(unsafe.Pointer(title)),
-				capMbYesNo|capMbIconQuestion|capMbTopmost|capMbSetForeground,
-			)
-			s.confirming = false
-			if ret == capIdYes && !s.superseded.Load() {
-				s.hasResult = true
-			}
-			s.closeWindow(hwnd)
-			return 0
-		case capWmCaptureChanged:
-			if s.selecting && !s.submitted {
-				s.selecting = false
-				procCapInvalidateRect.Call(hwnd, 0, 0)
-			}
-			return 0
-		case capWmRButtonUp:
-			if s.submitted {
-				return 0
-			}
-			s.closeWindow(hwnd)
-			return 0
-		case capWmKeyDown:
-			if wParam == capVkEscape && !s.submitted {
-				s.closeWindow(hwnd)
-			}
-			return 0
-		case capWmClose, capWmAppClose:
-			if !s.confirming {
-				s.closeWindow(hwnd)
-			}
-			return 0
-		case capWmDestroy:
-			s.closed.Store(true)
-			captureRegistry.Delete(hwnd)
-			procCapPostQuitMessage.Call(0)
-			return 0
-		}
-	}
-	ret, _, _ := procCapDefWindowProcW.Call(hwnd, msg, wParam, lParam)
-	return ret
-}
-
-func (s *winCaptureSelector) closeWindow(hwnd uintptr) {
-	if s.closed.CompareAndSwap(false, true) {
-		procCapDestroyWindow.Call(hwnd)
+func (p *winLivePicker) closeWindow(hwnd uintptr) {
+	if p.closed.CompareAndSwap(false, true) {
+		procPickDestroyWindow.Call(hwnd)
 	}
 }
 
-func (s *winCaptureSelector) drawBadge(hdc uintptr, text string, rect capWinRect) {
-	if s.pillBrush != 0 {
-		procCapFillRect.Call(hdc, uintptr(unsafe.Pointer(&rect)), s.pillBrush)
+func (p *winLivePicker) drawPill(x, y int, text string) {
+	if text == "" || p.pillDC == 0 || len(p.pillBuf) < pickPillMaxW*pickPillH*4 {
+		return
 	}
-	oldFont := uintptr(0)
-	if s.uiFont != 0 {
-		oldFont, _, _ = procCapSelectObject.Call(hdc, s.uiFont)
-		defer procCapSelectObject.Call(hdc, oldFont)
-	}
-	procCapSetBkMode.Call(hdc, capTransparentBk)
-	procCapSetTextColor.Call(hdc, 0x00FFFFFF)
 	u16, err := windows.UTF16FromString(text)
 	if err != nil || len(u16) <= 1 {
 		return
 	}
-	procCapDrawTextW.Call(
-		hdc,
+	oldFont := uintptr(0)
+	if p.uiFont != 0 {
+		oldFont, _, _ = procPickSelectObject.Call(p.pillDC, p.uiFont)
+		defer procPickSelectObject.Call(p.pillDC, oldFont)
+	}
+
+	calc := pickRect{Left: 0, Top: 0, Right: pickPillMaxW - 24, Bottom: pickPillH}
+	procPickDrawTextW.Call(
+		p.pillDC,
 		uintptr(unsafe.Pointer(&u16[0])),
 		uintptr(len(u16)-1),
-		uintptr(unsafe.Pointer(&rect)),
-		capDtCenter|capDtVCenter|capDtSingleLine|capDtNoPrefix,
+		uintptr(unsafe.Pointer(&calc)),
+		pickDtCalcRect|pickDtSingleLine|pickDtNoPrefix,
 	)
+	pw := min(pickPillMaxW, max(72, int(calc.Right-calc.Left)+24))
+	ph := pickPillH
+
+	if x+pw > p.winW-8 {
+		x = p.winW - pw - 8
+	}
+	if x < 8 {
+		x = 8
+	}
+	if y+ph > p.winH-8 {
+		y = p.winH - ph - 8
+	}
+	if y < 8 {
+		y = 8
+	}
+
+	for py := 0; py < ph; py++ {
+		row := py * pickPillMaxW * 4
+		clear(p.pillBuf[row : row+pw*4])
+	}
+	procPickSetBkMode.Call(p.pillDC, pickTransparentBk)
+	procPickSetTextColor.Call(p.pillDC, 0x00FFFFFF)
+	rc := pickRect{Left: 8, Top: 0, Right: int32(pw - 8), Bottom: int32(ph)}
+	procPickDrawTextW.Call(
+		p.pillDC,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(len(u16)-1),
+		uintptr(unsafe.Pointer(&rc)),
+		pickDtCenter|pickDtVCenter|pickDtSingleLine|pickDtNoPrefix,
+	)
+	procPickGdiFlush.Call()
+
+	compositeTextPillBGRA(p.layerBuf, p.winW, p.winH, p.pillBuf, pickPillMaxW, pw, ph, x, y, 232)
 }
 
-func (s *winCaptureSelector) paint(hwnd uintptr) {
-	var ps capWinPaintStruct
-	hdc, _, _ := procCapBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	if hdc == 0 {
-		return
-	}
-	defer procCapEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+func (p *winLivePicker) render(hwnd uintptr) {
+	// BGRA(0,0,0,2): ~0.8% 不透明度，肉眼不可见但保留鼠标命中检测，画面完全实时穿透可见。
+	fillPremultipliedBGRA(p.layerBuf, 0, 0, 0, 2)
 
-	procCapBitBlt.Call(
-		s.backDC, 0, 0,
-		uintptr(int32(s.winW)), uintptr(int32(s.winH)),
-		s.dimDC, 0, 0,
-		capSrcCopy,
-	)
-
-	if s.selecting || s.submitted {
-		sel := normalizeSelectionRect(s.startX, s.startY, s.currX, s.currY, s.winW, s.winH)
-		if !sel.Empty() {
-			procCapBitBlt.Call(
-				s.backDC,
-				uintptr(int32(sel.Min.X)), uintptr(int32(sel.Min.Y)),
-				uintptr(int32(sel.Dx())), uintptr(int32(sel.Dy())),
-				s.srcDC,
-				uintptr(int32(sel.Min.X)), uintptr(int32(sel.Min.Y)),
-				capSrcCopy,
-			)
-			var oldPen uintptr
-			if s.greenPen != 0 {
-				oldPen, _, _ = procCapSelectObject.Call(s.backDC, s.greenPen)
-			}
-			oldBrush, _, _ := procCapSelectObject.Call(s.backDC, s.nullBrush)
-			if s.greenPen != 0 {
-				procCapRectangle.Call(
-					s.backDC,
-					uintptr(int32(sel.Min.X)),
-					uintptr(int32(sel.Min.Y)),
-					uintptr(int32(sel.Max.X)),
-					uintptr(int32(sel.Max.Y)),
-				)
-			}
-			if oldBrush != 0 {
-				procCapSelectObject.Call(s.backDC, oldBrush)
-			}
-			if oldPen != 0 {
-				procCapSelectObject.Call(s.backDC, oldPen)
-			}
-
-			badgeTop := sel.Min.Y - 28
-			if badgeTop < 4 {
-				badgeTop = sel.Min.Y + 4
-			}
-			badgeRect := capWinRect{
-				Left:   int32(sel.Min.X),
-				Top:    int32(badgeTop),
-				Right:  int32(min(sel.Min.X+120, s.winW-4)),
-				Bottom: int32(min(badgeTop+24, s.winH-4)),
-			}
-			s.drawBadge(s.backDC, fmt.Sprintf("%d × %d", sel.Dx(), sel.Dy()), badgeRect)
+	if p.dragging {
+		if p.hovered != nil {
+			local := p.hovered.HitRect().Sub(p.targetBounds.Min)
+			drawBorderBGRA(p.layerBuf, p.winW, p.winH, local, 0, 180, 0, 140, 2)
 		}
-	} else {
-		pillW := min(320, s.winW-16)
-		left := (s.winW - pillW) / 2
-		s.drawBadge(s.backDC, "拖拽框选区域  |  右键 / Esc 取消", capWinRect{
-			Left:   int32(left),
-			Top:    16,
-			Right:  int32(left + pillW),
-			Bottom: 46,
-		})
+		sel := normalizeSelectionRect(p.startX, p.startY, p.currX, p.currY, p.winW, p.winH)
+		if !sel.Empty() {
+			drawBorderBGRA(p.layerBuf, p.winW, p.winH, sel, 255, 220, 0, 255, 3)
+			badgeY := sel.Min.Y - pickPillH - 6
+			if badgeY < 8 {
+				badgeY = sel.Min.Y + 6
+			}
+			p.drawPill(sel.Min.X, badgeY, fmt.Sprintf("%d × %d  (松开确认)", sel.Dx(), sel.Dy()))
+		}
+	} else if p.hovered != nil {
+		local := p.hovered.HitRect().Sub(p.targetBounds.Min)
+		drawBorderBGRA(p.layerBuf, p.winW, p.winH, local, 64, 225, 0, 255, 3)
+		labelY := local.Min.Y + 8
+		if labelY < 48 {
+			labelY = 52
+		}
+		p.drawPill(max(8, local.Min.X+8), labelY, p.hovered.DisplayLabel())
 	}
 
-	procCapBitBlt.Call(
-		hdc, 0, 0,
-		uintptr(int32(s.winW)), uintptr(int32(s.winH)),
-		s.backDC, 0, 0,
-		capSrcCopy,
+	p.drawPill((p.winW-420)/2, 12, "单击绑定高亮窗口  |  拖拽框选区域  |  右键 / Esc 取消")
+
+	ptDst := pickPoint{X: int32(p.targetBounds.Min.X), Y: int32(p.targetBounds.Min.Y)}
+	size := pickSize{CX: int32(p.winW), CY: int32(p.winH)}
+	ptSrc := pickPoint{X: 0, Y: 0}
+	blend := pickBlendFunc{
+		BlendOp:             pickAcSrcOver,
+		BlendFlags:          0,
+		SourceConstantAlpha: 255,
+		AlphaFormat:         pickAcSrcAlpha,
+	}
+	procPickUpdateLayeredWindow.Call(
+		hwnd,
+		p.screenDC,
+		uintptr(unsafe.Pointer(&ptDst)),
+		uintptr(unsafe.Pointer(&size)),
+		p.layerDC,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		pickUlwAlpha,
 	)
 }
 
-// startCaptureSelector 在独立的纯 Win32 线程中打开零闪烁置顶截图选区窗口，
-// 彻底绕开 Fyne/GLFW Splash 窗口与 SetWindowPos 跨 DPI 重入导致的黑屏闪退。
-func (mw *MainWindow) startCaptureSelector(req captureRequest) {
-	if req.img == nil || req.img.Bounds().Empty() || req.targetBounds.Empty() {
-		logHelper.Error("启动框选失败: 截图或显示器边界无效 bounds=%v", req.targetBounds)
+func (p *winLivePicker) updateHover(x, y int) bool {
+	screenPt := image.Pt(p.targetBounds.Min.X+x, p.targetBounds.Min.Y+y)
+	next := findWindowAtPoint(p.windows, screenPt)
+	if (p.hovered == nil && next == nil) || (p.hovered != nil && next != nil && p.hovered.Handle == next.Handle) {
+		return false
+	}
+	p.hovered = next
+	return true
+}
+
+func livePickerWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	if v, ok := pickerRegistry.Load(hwnd); ok {
+		p := v.(*winLivePicker)
+		switch msg {
+		case pickWmEraseBkgnd:
+			return 1
+		case pickWmDpiChanged:
+			return 0
+		case pickWmPaint:
+			return 0
+		case pickWmMouseMove:
+			if p.submitted {
+				return 0
+			}
+			x, y := extractMouseXY(lParam)
+			if p.dragging {
+				p.currX, p.currY = x, y
+				p.render(hwnd)
+			} else if p.updateHover(x, y) {
+				p.render(hwnd)
+			}
+			return 0
+		case pickWmLButtonDown:
+			if p.submitted {
+				return 0
+			}
+			x, y := extractMouseXY(lParam)
+			p.updateHover(x, y)
+			p.startX, p.startY = x, y
+			p.currX, p.currY = x, y
+			p.dragging = true
+			procPickSetCapture.Call(hwnd)
+			return 0
+		case pickWmLButtonUp:
+			if !p.dragging || p.submitted {
+				return 0
+			}
+			x, y := extractMouseXY(lParam)
+			p.currX, p.currY = x, y
+			p.dragging = false
+			procPickReleaseCapture.Call()
+
+			sel := normalizeSelectionRect(p.startX, p.startY, p.currX, p.currY, p.winW, p.winH)
+			if sel.Dx() < 5 || sel.Dy() < 5 {
+				// 单击：直接绑定当前高亮窗口（类似 OBS 点选窗口源）。
+				if p.hovered == nil {
+					p.updateHover(x, y)
+				}
+				if p.hovered == nil {
+					p.render(hwnd)
+					return 0
+				}
+				p.submitted = true
+				p.hasResult = true
+				p.pickResult = capturePickResult{
+					IsWindow:   true,
+					Window:     *p.hovered,
+					ScreenRect: p.hovered.HitRect(),
+				}
+				p.closeWindow(hwnd)
+				return 0
+			}
+
+			// 拖拽框选：若选区中心落在某个窗口内，自动绑定该窗口并记录相对比例子区域，窗口移动时可跟随。
+			screenSel := sel.Add(p.targetBounds.Min)
+			center := image.Pt((screenSel.Min.X+screenSel.Max.X)/2, (screenSel.Min.Y+screenSel.Max.Y)/2)
+			res := capturePickResult{ScreenRect: screenSel}
+			if owner := findWindowAtPoint(p.windows, center); owner != nil {
+				if rx, ry, rw, rh, ok := utils.ComputeRelativeSubRect(owner.HitRect(), screenSel); ok {
+					res.IsWindow = true
+					res.Window = *owner
+					res.HasSubRect = true
+					res.SubRelX = rx
+					res.SubRelY = ry
+					res.SubRelW = rw
+					res.SubRelH = rh
+				}
+			}
+			p.submitted = true
+			p.hasResult = true
+			p.pickResult = res
+			p.closeWindow(hwnd)
+			return 0
+		case pickWmCaptureChanged:
+			if p.dragging && !p.submitted {
+				p.dragging = false
+				p.render(hwnd)
+			}
+			return 0
+		case pickWmRButtonUp:
+			if !p.submitted {
+				p.closeWindow(hwnd)
+			}
+			return 0
+		case pickWmKeyDown:
+			if wParam == pickVkEscape && !p.submitted {
+				p.closeWindow(hwnd)
+			}
+			return 0
+		case pickWmClose, pickWmAppClose:
+			p.closeWindow(hwnd)
+			return 0
+		case pickWmDestroy:
+			p.closed.Store(true)
+			pickerRegistry.Delete(hwnd)
+			procPickPostQuitMessage.Call(0)
+			return 0
+		}
+	}
+	ret, _, _ := procPickDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
+}
+
+// startCapturePicker 在 Windows 上启动无冻结、全透明实时高亮选窗/框选器：
+// 单击高亮窗口直接绑定（OBS 式），拖拽则框选子区域或屏幕区域，彻底消除全屏冻结与黑屏闪烁。
+func (mw *MainWindow) startCapturePicker(req capturePickRequest) {
+	if req.targetBounds.Empty() {
+		logHelper.Error("启动选窗器失败: 目标显示器边界无效")
 		if req.onCancel != nil {
 			req.onCancel()
 		}
 		return
 	}
 
-	sel := &winCaptureSelector{
-		req:  req,
-		winW: req.targetBounds.Dx(),
-		winH: req.targetBounds.Dy(),
-		imgW: req.img.Bounds().Dx(),
-		imgH: req.img.Bounds().Dy(),
+	windowsSnap, err := utils.ListCapturableWindows()
+	if err != nil {
+		logHelper.Warn("枚举窗口失败，将仅支持框选区域: %v", err)
+	}
+
+	picker := &winLivePicker{
+		req:          req,
+		targetBounds: req.targetBounds,
+		winW:         req.targetBounds.Dx(),
+		winH:         req.targetBounds.Dy(),
+		windows:      windowsSnap,
 	}
 
 	mw.captureMu.Lock()
@@ -533,9 +536,9 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 	mySeq := mw.captureSeq + 1
 	mw.captureSeq = mySeq
 	mw.cancelCaptureFn = func() {
-		sel.superseded.Store(true)
-		if h := sel.hwnd.Load(); h != 0 && !sel.closed.Load() {
-			procCapPostMessageW.Call(h, capWmAppClose, 0, 0)
+		picker.superseded.Store(true)
+		if h := picker.hwnd.Load(); h != 0 && !picker.closed.Load() {
+			procPickPostMessageW.Call(h, pickWmAppClose, 0, 0)
 		}
 	}
 	mw.captureMu.Unlock()
@@ -549,7 +552,7 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 	}
 
 	go func() {
-		defer logHelper.RecoverPanic("win32-capture-selector")
+		defer logHelper.RecoverPanic("win32-live-picker")
 		defer clearActive()
 
 		var finishErr error
@@ -557,110 +560,82 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 
-			if procCapSetThreadDpiAwareCtx.Find() == nil {
-				procCapSetThreadDpiAwareCtx.Call(^uintptr(3))
+			if procPickSetThreadDpiAwareCtx.Find() == nil {
+				procPickSetThreadDpiAwareCtx.Call(^uintptr(3))
 			}
 
-			className, err := windows.UTF16PtrFromString("llmTranslatorCaptureClass")
+			className, err := windows.UTF16PtrFromString("llmTranslatorLivePickerClass")
 			if err != nil {
 				finishErr = err
 				return
 			}
-			title, err := windows.UTF16PtrFromString("llmTranslatorCapture")
+			title, err := windows.UTF16PtrFromString("llmTranslatorLivePicker")
 			if err != nil {
 				finishErr = err
 				return
 			}
-			hInst, _, _ := procCapGetModuleHandleW.Call(0)
-			if err := ensureCaptureClass(hInst, className); err != nil {
+			hInst, _, _ := procPickGetModuleHandleW.Call(0)
+			if err := ensurePickerClass(hInst, className); err != nil {
 				finishErr = fmt.Errorf("RegisterClassExW 失败: %w", err)
 				return
 			}
 
-			screenDC, _, callErr := procCapGetDC.Call(0)
+			screenDC, _, callErr := procPickGetDC.Call(0)
 			if screenDC == 0 {
 				finishErr = fmt.Errorf("GetDC 失败: %v", callErr)
 				return
 			}
-			defer procCapReleaseDC.Call(0, screenDC)
+			defer procPickReleaseDC.Call(0, screenDC)
 
-			srcDC, srcBmp, srcOld, srcBits, err := createDIBSurface(screenDC, sel.winW, sel.winH)
+			layerDC, layerBmp, layerOld, layerBits, err := createPickerDIB(screenDC, picker.winW, picker.winH)
 			if err != nil {
-				finishErr = fmt.Errorf("创建原图缓冲失败: %w", err)
+				finishErr = fmt.Errorf("创建透明图层失败: %w", err)
 				return
 			}
 			defer func() {
-				procCapSelectObject.Call(srcDC, srcOld)
-				procCapDeleteObject.Call(srcBmp)
-				procCapDeleteDC.Call(srcDC)
+				procPickSelectObject.Call(layerDC, layerOld)
+				procPickDeleteObject.Call(layerBmp)
+				procPickDeleteDC.Call(layerDC)
 			}()
 
-			dimDC, dimBmp, dimOld, dimBits, err := createDIBSurface(screenDC, sel.winW, sel.winH)
+			pillDC, pillBmp, pillOld, pillBits, err := createPickerDIB(screenDC, pickPillMaxW, pickPillH)
 			if err != nil {
-				finishErr = fmt.Errorf("创建遮罩缓冲失败: %w", err)
+				finishErr = fmt.Errorf("创建提示条缓冲失败: %w", err)
 				return
 			}
 			defer func() {
-				procCapSelectObject.Call(dimDC, dimOld)
-				procCapDeleteObject.Call(dimBmp)
-				procCapDeleteDC.Call(dimDC)
+				procPickSelectObject.Call(pillDC, pillOld)
+				procPickDeleteObject.Call(pillBmp)
+				procPickDeleteDC.Call(pillDC)
 			}()
 
-			backDC, backBmp, backOld, _, err := createDIBSurface(screenDC, sel.winW, sel.winH)
-			if err != nil {
-				finishErr = fmt.Errorf("创建双缓冲失败: %w", err)
-				return
-			}
-			defer func() {
-				procCapSelectObject.Call(backDC, backOld)
-				procCapDeleteObject.Call(backBmp)
-				procCapDeleteDC.Call(backDC)
-			}()
+			uiFont, _, _ := procPickGetStockObject.Call(pickDefaultGuiFont)
 
-			byteLen := sel.winW * sel.winH * 4
-			srcSlice := unsafe.Slice((*byte)(srcBits), byteLen)
-			dimSlice := unsafe.Slice((*byte)(dimBits), byteLen)
-			if sel.imgW == sel.winW && sel.imgH == sel.winH {
-				rgbaToBGRA(req.img, srcSlice, false)
-				rgbaToBGRA(req.img, dimSlice, true)
-			} else {
-				rgbaToBGRAStretched(req.img, sel.winW, sel.winH, srcSlice, false)
-				rgbaToBGRAStretched(req.img, sel.winW, sel.winH, dimSlice, true)
+			picker.screenDC = screenDC
+			picker.layerDC = layerDC
+			picker.layerBuf = unsafe.Slice((*byte)(layerBits), picker.winW*picker.winH*4)
+			picker.pillDC = pillDC
+			picker.pillBuf = unsafe.Slice((*byte)(pillBits), pickPillMaxW*pickPillH*4)
+			picker.uiFont = uiFont
+
+			if cur, cErr := utils.GetCursorPos(); cErr == nil {
+				picker.hovered = findWindowAtPoint(picker.windows, cur)
 			}
 
-			greenPen, _, _ := procCapCreatePen.Call(capPsSolid, 2, 0x0000FF00)
-			if greenPen != 0 {
-				defer procCapDeleteObject.Call(greenPen)
-			}
-			pillBrush, _, _ := procCapCreateSolidBrush.Call(0x001E1E1E)
-			if pillBrush != 0 {
-				defer procCapDeleteObject.Call(pillBrush)
-			}
-			nullBrush, _, _ := procCapGetStockObject.Call(capNullBrush)
-			uiFont, _, _ := procCapGetStockObject.Call(capDefaultGuiFont)
-
-			sel.srcDC = srcDC
-			sel.dimDC = dimDC
-			sel.backDC = backDC
-			sel.greenPen = greenPen
-			sel.pillBrush = pillBrush
-			sel.nullBrush = nullBrush
-			sel.uiFont = uiFont
-
-			if sel.superseded.Load() {
+			if picker.superseded.Load() {
 				return
 			}
 
-			exStyle := uintptr(capWsExTopmost | capWsExToolWindow)
-			hwnd, _, callErr := procCapCreateWindowExW.Call(
+			exStyle := uintptr(pickWsExLayered | pickWsExTopmost | pickWsExToolWin)
+			hwnd, _, callErr := procPickCreateWindowExW.Call(
 				exStyle,
 				uintptr(unsafe.Pointer(className)),
 				uintptr(unsafe.Pointer(title)),
-				capWsPopup,
+				pickWsPopup,
 				uintptr(int32(req.targetBounds.Min.X)),
 				uintptr(int32(req.targetBounds.Min.Y)),
-				uintptr(int32(sel.winW)),
-				uintptr(int32(sel.winH)),
+				uintptr(int32(picker.winW)),
+				uintptr(int32(picker.winH)),
 				0, 0, hInst, 0,
 			)
 			if hwnd == 0 {
@@ -668,50 +643,48 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 				return
 			}
 
-			sel.hwnd.Store(hwnd)
-			captureRegistry.Store(hwnd, sel)
-			defer captureRegistry.Delete(hwnd)
-			if sel.superseded.Load() {
-				sel.closeWindow(hwnd)
+			picker.hwnd.Store(hwnd)
+			pickerRegistry.Store(hwnd, picker)
+			defer pickerRegistry.Delete(hwnd)
+			if picker.superseded.Load() {
+				picker.closeWindow(hwnd)
 				return
 			}
 
-			if ret, _, swpErr := procCapSetWindowPos.Call(
+			picker.render(hwnd)
+			procPickSetWindowPos.Call(
 				hwnd,
-				capHwndTopmost,
+				pickHwndTopmost,
 				uintptr(int32(req.targetBounds.Min.X)),
 				uintptr(int32(req.targetBounds.Min.Y)),
-				uintptr(int32(sel.winW)),
-				uintptr(int32(sel.winH)),
-				capSwpShowWindow,
-			); ret == 0 {
-				logHelper.Error("原生框选窗口 SetWindowPos 失败 (bounds=%v): %v", req.targetBounds, swpErr)
-			}
-			procCapShowWindow.Call(hwnd, capSwShow)
-			procCapUpdateWindow.Call(hwnd)
-			procCapSetForegroundWindow.Call(hwnd)
-			procCapSetFocus.Call(hwnd)
-			logHelper.WriteInfo("原生框选窗口已打开: bounds=%v", req.targetBounds)
+				uintptr(int32(picker.winW)),
+				uintptr(int32(picker.winH)),
+				pickSwpShowWindow,
+			)
+			procPickShowWindow.Call(hwnd, pickSwShow)
+			procPickSetForegroundWindow.Call(hwnd)
+			procPickSetFocus.Call(hwnd)
+			logHelper.WriteInfo("实时选窗器已打开: bounds=%v windows=%d", req.targetBounds, len(picker.windows))
 
-			var msg capWinMsg
+			var msg pickMsg
 			for {
-				ret, _, _ := procCapGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+				ret, _, _ := procPickGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
 				if int32(ret) <= 0 {
 					break
 				}
-				procCapTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
-				procCapDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+				procPickTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+				procPickDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
 			}
 		}()
 
 		if finishErr != nil {
-			logHelper.Error("原生框选窗口失败: %v", finishErr)
+			logHelper.Error("实时选窗器失败: %v", finishErr)
 		}
-		if sel.superseded.Load() {
+		if picker.superseded.Load() {
 			return
 		}
-		if sel.hasResult && req.onSelect != nil {
-			req.onSelect(req.img, sel.selectedLocal, sel.selectedScreen)
+		if picker.hasResult && req.onPicked != nil {
+			req.onPicked(picker.pickResult)
 			return
 		}
 		if req.onCancel != nil {

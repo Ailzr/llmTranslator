@@ -18,7 +18,10 @@ const (
 	ProtocolOpenAI    = "openai"
 	ProtocolAnthropic = "anthropic"
 
-	CurrentConfigVersion = "2.0.0"
+	CaptureModeRegion = "region"
+	CaptureModeWindow = "window"
+
+	CurrentConfigVersion = "2.1.0"
 )
 
 var (
@@ -36,10 +39,18 @@ type Config struct {
 }
 
 type Capture struct {
-	StartX int `json:"start_x"`
-	StartY int `json:"start_y"`
-	EndX   int `json:"end_x"`
-	EndY   int `json:"end_y"`
+	Mode        string  `json:"mode,omitempty"`         // "window" | "region"
+	WindowTitle string  `json:"window_title,omitempty"` // 绑定窗口标题（重启后用于自动重连）
+	WindowClass string  `json:"window_class,omitempty"` // 绑定窗口类名（提高重连准确性）
+	StartX      int     `json:"start_x"`
+	StartY      int     `json:"start_y"`
+	EndX        int     `json:"end_x"`
+	EndY        int     `json:"end_y"`
+	HasSubRect  bool    `json:"has_sub_rect,omitempty"` // 窗口模式下是否只截取客户区相对子区域
+	SubRelX     float64 `json:"sub_rel_x,omitempty"`
+	SubRelY     float64 `json:"sub_rel_y,omitempty"`
+	SubRelW     float64 `json:"sub_rel_w,omitempty"`
+	SubRelH     float64 `json:"sub_rel_h,omitempty"`
 }
 
 type LLMProfile struct {
@@ -291,6 +302,20 @@ func NormalizeConfig(cfg *Config) {
 
 	if cfg.AppSetting.AutoWatchMs < 250 {
 		cfg.AppSetting.AutoWatchMs = defaults.AppSetting.AutoWatchMs
+	}
+
+	switch cfg.Capture.Mode {
+	case CaptureModeWindow, CaptureModeRegion:
+	default:
+		if cfg.Capture.WindowTitle != "" || cfg.Capture.WindowClass != "" {
+			cfg.Capture.Mode = CaptureModeWindow
+		} else {
+			cfg.Capture.Mode = CaptureModeRegion
+		}
+	}
+	if cfg.Capture.HasSubRect && (cfg.Capture.SubRelW <= 0 || cfg.Capture.SubRelH <= 0) {
+		cfg.Capture.HasSubRect = false
+		cfg.Capture.SubRelX, cfg.Capture.SubRelY, cfg.Capture.SubRelW, cfg.Capture.SubRelH = 0, 0, 0, 0
 	}
 
 	cfg.Version = CurrentConfigVersion

@@ -1,16 +1,22 @@
 package ui
 
 import (
-	"image"
-	"llmTranslator/utils"
+	"llmTranslator/logHelper"
 )
 
 func (mw *MainWindow) CaptureAndTranslate() {
-	mw.CaptureSelectArea(false, false, func(screen *image.RGBA, localSel, screenSel image.Rectangle) {
-		if localSel.Empty() || screenSel.Empty() {
-			return
-		}
-		subImg := utils.ToRGBA(screen.SubImage(localSel))
-		mw.TranslateRect(screenSel, subImg)
+	mw.PickCaptureTarget(false, func(res capturePickResult) {
+		go func() {
+			defer logHelper.RecoverPanic("capture-and-translate")
+			img, rect, err := mw.captureFromPickResult(res)
+			if err != nil {
+				logHelper.Error("自由捕捉失败: %v", err)
+				return
+			}
+			if img == nil || rect.Empty() {
+				return
+			}
+			mw.TranslateRect(rect, img)
+		}()
 	})
 }

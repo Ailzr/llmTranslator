@@ -40,3 +40,48 @@ func TestBGRAToOpaqueRGBA(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowCaptureHelpers(t *testing.T) {
+	raw := []WindowInfo{
+		{Handle: 1, Title: "Self", Class: "App", PID: 100, ClientBounds: image.Rect(0, 0, 800, 600)},
+		{Handle: 2, Title: "", Class: "Empty", PID: 200, ClientBounds: image.Rect(0, 0, 800, 600)},
+		{Handle: 3, Title: "Tiny", Class: "T", PID: 200, ClientBounds: image.Rect(0, 0, 20, 20)},
+		{Handle: 4, Title: "となりのヤングジャンプ - Chrome", Class: "Chrome_WidgetWin_1", Process: "chrome.exe", PID: 300, ClientBounds: image.Rect(100, 50, 1100, 850)},
+		{Handle: 5, Title: "MyGame", Class: "UnityWndClass", Process: "game.exe", PID: 400, ClientBounds: image.Rect(0, 0, 1920, 1080)},
+	}
+	filtered := FilterCapturableWindows(raw, 100)
+	if len(filtered) != 2 {
+		t.Fatalf("expected 2 capturable windows, got %d", len(filtered))
+	}
+	matched, ok := MatchWindow(filtered, "Chrome_WidgetWin_1", "ヤングジャンプ")
+	if !ok || matched.Handle != 4 {
+		t.Fatalf("expected chrome match, got ok=%v win=%+v", ok, matched)
+	}
+	if label := matched.DisplayLabel(); label != "[chrome.exe] となりのヤングジャンプ - Chrome" {
+		t.Fatalf("unexpected display label: %q", label)
+	}
+
+	client := image.Rect(200, 100, 1200, 600)
+	screenSel := image.Rect(300, 400, 1100, 550)
+	rx, ry, rw, rh, ok := ComputeRelativeSubRect(client, screenSel)
+	if !ok {
+		t.Fatalf("expected valid relative sub rect")
+	}
+	movedClient := image.Rect(500, 200, 1500, 700)
+	resolved := ResolveSubRect(movedClient, true, rx, ry, rw, rh)
+	want := image.Rect(600, 500, 1400, 650)
+	if resolved != want {
+		t.Fatalf("resolved %v, want %v", resolved, want)
+	}
+
+	black := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	if !IsImageAllBlack(black) {
+		t.Fatalf("expected blank RGBA image to be detected as black")
+	}
+	black.SetRGBA(32, 32, image.NewRGBA(image.Rect(0, 0, 1, 1)).RGBAAt(0, 0))
+	black.Pix[(32*64+32)*4] = 128
+	black.Pix[(32*64+32)*4+3] = 255
+	if IsImageAllBlack(black) {
+		t.Fatalf("expected non-black pixel to clear black check")
+	}
+}

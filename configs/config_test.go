@@ -42,6 +42,20 @@ func TestNormalizeConfigMigratesLegacyV1(t *testing.T) {
 	if cfg.Version != CurrentConfigVersion {
 		t.Fatalf("expected version %q, got %q", CurrentConfigVersion, cfg.Version)
 	}
+	if cfg.Capture.Mode != CaptureModeRegion {
+		t.Fatalf("expected legacy capture mode %q, got %q", CaptureModeRegion, cfg.Capture.Mode)
+	}
+
+	// Verify window title auto-infers window mode and invalid sub-rect resets cleanly.
+	winCfg := DefaultConfig()
+	winCfg.Capture.Mode = ""
+	winCfg.Capture.WindowTitle = "Manga Reader"
+	winCfg.Capture.HasSubRect = true
+	winCfg.Capture.SubRelW = 0
+	NormalizeConfig(&winCfg)
+	if winCfg.Capture.Mode != CaptureModeWindow || winCfg.Capture.HasSubRect {
+		t.Fatalf("unexpected window capture normalization: %+v", winCfg.Capture)
+	}
 
 	// Verify legacy "japan" language code migrates cleanly.
 	cfg.AppSetting.SourceLang = "japan"

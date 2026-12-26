@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"image"
+	"llmTranslator/configs"
+	"llmTranslator/utils"
+	"testing"
+
 	"fyne.io/fyne/v2"
 	"golang.design/x/hotkey"
-	"image"
-	"image/color"
-	"testing"
 )
 
 func TestParseHotKey(t *testing.T) {
@@ -85,40 +87,63 @@ func TestNormalizeSelectionRect(t *testing.T) {
 	}
 }
 
-func TestRGBAToBGRA(t *testing.T) {
-	src := image.NewRGBA(image.Rect(0, 0, 2, 1))
-	src.SetRGBA(0, 0, colorRGBA(100, 150, 200, 120))
-	src.SetRGBA(1, 0, colorRGBA(10, 20, 30, 255))
-
-	dst := make([]byte, 8)
-	rgbaToBGRA(src, dst, false)
-	want := []byte{200, 150, 100, 255, 30, 20, 10, 255}
-	for i := range want {
-		if dst[i] != want[i] {
-			t.Fatalf("normal byte %d: got %d, want %d", i, dst[i], want[i])
-		}
+func TestLivePickerHelpers(t *testing.T) {
+	wins := []utils.WindowInfo{
+		{Handle: 1, Title: "Top", ClientBounds: image.Rect(100, 100, 400, 300)},
+		{Handle: 2, Title: "Bottom", ClientBounds: image.Rect(0, 0, 800, 600)},
+	}
+	if got := findWindowAtPoint(wins, image.Pt(200, 200)); got == nil || got.Handle != 1 {
+		t.Fatalf("expected top window 1, got %+v", got)
+	}
+	if got := findWindowAtPoint(wins, image.Pt(600, 500)); got == nil || got.Handle != 2 {
+		t.Fatalf("expected bottom window 2, got %+v", got)
+	}
+	if got := findWindowAtPoint(wins, image.Pt(900, 900)); got != nil {
+		t.Fatalf("expected nil outside windows, got %+v", got)
 	}
 
-	rgbaToBGRA(src, dst, true)
-	wantDim := []byte{100, 75, 50, 255, 15, 10, 5, 255}
-	for i := range wantDim {
-		if dst[i] != wantDim[i] {
-			t.Fatalf("dim byte %d: got %d, want %d", i, dst[i], wantDim[i])
-		}
+	buf := make([]byte, 10*10*4)
+	fillPremultipliedBGRA(buf, 0, 0, 0, 2)
+	if buf[0] != 0 || buf[3] != 2 {
+		t.Fatalf("unexpected fill pixel: %v", buf[:4])
+	}
+	drawBorderBGRA(buf, 10, 10, image.Rect(2, 2, 8, 8), 0, 255, 0, 255, 1)
+	topIdx := (2*10 + 4) * 4
+	if buf[topIdx+1] != 255 || buf[topIdx+3] != 255 {
+		t.Fatalf("expected green border pixel, got %v", buf[topIdx:topIdx+4])
+	}
+	centerIdx := (5*10 + 5) * 4
+	if buf[centerIdx+3] != 2 {
+		t.Fatalf("expected untouched transparent center pixel, got %v", buf[centerIdx:centerIdx+4])
 	}
 
-	// Sub-image with non-zero origin
-	sub := src.SubImage(image.Rect(1, 0, 2, 1)).(*image.RGBA)
-	stretched := make([]byte, 8)
-	rgbaToBGRAStretched(sub, 2, 1, stretched, false)
-	wantSub := []byte{30, 20, 10, 255, 30, 20, 10, 255}
-	for i := range wantSub {
-		if stretched[i] != wantSub[i] {
-			t.Fatalf("stretched byte %d: got %d, want %d", i, stretched[i], wantSub[i])
-		}
+	pill := make([]byte, 2*1*4)
+	// White text pixel at (1,0)
+	pill[4], pill[5], pill[6], pill[7] = 255, 255, 255, 0
+	compositeTextPillBGRA(buf, 10, 10, pill, 2, 2, 1, 1, 1, 200)
+	bgIdx := (1*10 + 1) * 4
+	fgIdx := (1*10 + 2) * 4
+	if buf[bgIdx+3] != 200 || buf[fgIdx+3] != 200 || buf[fgIdx] != 200 || buf[fgIdx+1] != 200 || buf[fgIdx+2] != 200 {
+		t.Fatalf("unexpected composited pill pixels: bg=%v fg=%v", buf[bgIdx:bgIdx+4], buf[fgIdx:fgIdx+4])
 	}
 }
 
-func colorRGBA(r, g, b, a uint8) color.RGBA {
-	return color.RGBA{R: r, G: g, B: b, A: a}
+func TestInferProtocolAndModel(t *testing.T) {
+	proto, model := inferProtocolAndModel("https://api.deepseek.com", configs.ProtocolOpenAI, "strata")
+	if proto != configs.ProtocolOpenAI || model != "deepseek-flash" {
+		t.Fatalf("deepseek openai: got (%q, %q)", proto, model)
+	}
+	proto, model = inferProtocolAndModel("https://api.deepseek.com/anthropic", configs.ProtocolOpenAI, "strata")
+	if proto != configs.ProtocolAnthropic || model != "deepseek-flash" {
+		t.Fatalf("deepseek anthropic: got (%q, %q)", proto, model)
+	}
+	proto, model = inferProtocolAndModel("https://dashscope.aliyuncs.com/compatible-mode/v1", configs.ProtocolOpenAI, "deepseek-flash")
+	if proto != configs.ProtocolOpenAI || model != "qwen3-vl-plus" {
+		t.Fatalf("bailian openai: got (%q, %q)", proto, model)
+	}
+	// Custom model name set in Advanced Settings must be preserved.
+	proto, model = inferProtocolAndModel("http://127.0.0.1:8080/v1", configs.ProtocolOpenAI, "Qwen4-35B-A3B")
+	if proto != configs.ProtocolOpenAI || model != "Qwen4-35B-A3B" {
+		t.Fatalf("custom model overwritten: got (%q, %q)", proto, model)
+	}
 }

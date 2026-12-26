@@ -3,18 +3,26 @@
 package ui
 
 import (
-	"fmt"
 	"llmTranslator/logHelper"
+	"llmTranslator/utils"
 	"sync"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 )
 
-func (mw *MainWindow) startCaptureSelector(req captureRequest) {
+func (mw *MainWindow) startCapturePicker(req capturePickRequest) {
+	img, err := utils.CaptureDisplayBounds(req.targetBounds)
+	if err != nil {
+		logHelper.Error("全屏截图失败: %v", err)
+		if req.onCancel != nil {
+			req.onCancel()
+		}
+		return
+	}
+
 	result := make(chan selectionResult, 1)
 	cancel := make(chan struct{})
 	var cancelOnce sync.Once
@@ -54,7 +62,7 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 		mw.captureMu.Unlock()
 	}
 
-	bg := canvas.NewImageFromImage(req.img)
+	bg := canvas.NewImageFromImage(img)
 	bg.FillMode = canvas.ImageFillStretch
 	overlayWidget := newSelectOverlay(result, cancelCapture)
 
@@ -76,46 +84,21 @@ func (mw *MainWindow) startCaptureSelector(req captureRequest) {
 	})
 
 	go func() {
-		defer logHelper.RecoverPanic("fyne-capture-selector")
+		defer logHelper.RecoverPanic("fyne-capture-picker")
 		defer clearActive()
 		select {
 		case res := <-result:
-			localSel, screenSel := mapSelectionToScreen(res.rect, res.overlaySize, req.targetBounds)
-			if localSel.Empty() || screenSel.Empty() {
-				cancelCapture()
-				return
-			}
-			if !req.confirm {
-				fyne.Do(func() {
-					mw.closeCaptureWindow()
-				})
-				if req.onSelect != nil {
-					req.onSelect(req.img, localSel, screenSel)
+			_, screenSel := mapSelectionToScreen(res.rect, res.overlaySize, req.targetBounds)
+			fyne.Do(mw.closeCaptureWindow)
+			if screenSel.Empty() {
+				if req.onCancel != nil {
+					req.onCancel()
 				}
 				return
 			}
-			fyne.Do(func() {
-				if mw.CaptureWindow == nil {
-					if req.onCancel != nil {
-						req.onCancel()
-					}
-					return
-				}
-				dialog.ShowConfirm("确认选区",
-					fmt.Sprintf("是否使用坐标 %v ？", screenSel),
-					func(ok bool) {
-						mw.closeCaptureWindow()
-						if ok && req.onSelect != nil {
-							req.onSelect(req.img, localSel, screenSel)
-							return
-						}
-						if req.onCancel != nil {
-							req.onCancel()
-						}
-					},
-					mw.CaptureWindow,
-				)
-			})
+			if req.onPicked != nil {
+				req.onPicked(capturePickResult{ScreenRect: screenSel})
+			}
 		case <-cancel:
 		}
 	}()

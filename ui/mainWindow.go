@@ -40,11 +40,12 @@ type MainWindow struct {
 	autoWatchCancel      context.CancelFunc
 	autoWatchActive      atomic.Bool
 	translatorWinVisible atomic.Bool
-	onStateChanged       func()
+	stateListeners       []func()
 
 	captureMu       sync.Mutex
 	cancelCaptureFn func()
 	captureSeq      uint64
+	boundHWND       atomic.Uintptr
 }
 
 var mw = &MainWindow{}
@@ -76,7 +77,7 @@ func Init() {
 	}
 
 	mw.Window.SetMaster()
-	mw.Window.Resize(fyne.NewSize(860, 680))
+	mw.Window.Resize(fyne.NewSize(800, 620))
 	mw.Window.SetIcon(resourceIconPng)
 
 	go listenForActivateSignal(mw)
@@ -99,26 +100,26 @@ func Init() {
 			"主页",
 			container.NewVScroll(
 				container.NewVBox(
-					widget.NewLabelWithStyle("主页", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					widget.NewLabelWithStyle("主页 · 捕捉源与状态", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 					createHomeForm(),
 				),
 			),
 		),
 		container.NewTabItem(
-			"模型与接口",
+			"基础设置",
 			container.NewVScroll(
 				container.NewVBox(
-					widget.NewLabelWithStyle("模型与接口配置 (OpenAI / Anthropic)", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-					createLLMForm(),
+					widget.NewLabelWithStyle("基础设置（填 URL 和 API Key 即可使用）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					createBasicSettingForm(),
 				),
 			),
 		),
 		container.NewTabItem(
-			"应用设置",
+			"高级设置",
 			container.NewVScroll(
 				container.NewVBox(
-					widget.NewLabelWithStyle("应用与无感覆盖层设置", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-					createAppSettingForm(),
+					widget.NewLabelWithStyle("高级设置（模型参数、覆盖层与热键）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					createAdvancedSettingView(),
 				),
 			),
 		),
@@ -132,13 +133,30 @@ func Init() {
 	mw.notifyStateChanged()
 }
 
+func (mw *MainWindow) addStateListener(cb func()) {
+	if cb == nil {
+		return
+	}
+	mw.stateMu.Lock()
+	mw.stateListeners = append(mw.stateListeners, cb)
+	mw.stateMu.Unlock()
+}
+
 func (mw *MainWindow) notifyStateChanged() {
 	mw.stateMu.Lock()
-	cb := mw.onStateChanged
+	listeners := make([]func(), len(mw.stateListeners))
+	copy(listeners, mw.stateListeners)
 	mw.stateMu.Unlock()
-	if cb != nil {
-		fyne.Do(cb)
+	if len(listeners) == 0 {
+		return
 	}
+	fyne.Do(func() {
+		for _, cb := range listeners {
+			if cb != nil {
+				cb()
+			}
+		}
+	})
 }
 
 func GetMainWindow() *MainWindow {

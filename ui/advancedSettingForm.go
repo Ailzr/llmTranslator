@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"llmTranslator/configs"
+	"llmTranslator/langMap"
 	"llmTranslator/pkg/llm"
 	"strconv"
 	"strings"
@@ -16,27 +17,16 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-func profileLabelList(profiles []configs.LLMProfile) []string {
-	labels := make([]string, len(profiles))
-	for i, p := range profiles {
-		labels[i] = fmt.Sprintf("%s (%s)", p.Name, p.ID)
-	}
-	return labels
+func createAdvancedSettingView() fyne.CanvasObject {
+	llmItem := widget.NewAccordionItem("模型与接口高级参数（协议、模型名、温度、上下文、提示词）", createAdvancedLLMForm())
+	llmItem.Open = true
+	appItem := widget.NewAccordionItem("显示、监测与全局热键", createAdvancedAppForm())
+	acc := widget.NewAccordion(llmItem, appItem)
+	acc.MultiOpen = true
+	return acc
 }
 
-func findProfileIndexByID(profiles []configs.LLMProfile, id string) int {
-	for i, p := range profiles {
-		if p.ID == id {
-			return i
-		}
-	}
-	if len(profiles) > 0 {
-		return 0
-	}
-	return -1
-}
-
-func createLLMForm() *widget.Form {
+func createAdvancedLLMForm() *widget.Form {
 	form := &widget.Form{}
 
 	profiles := configs.Setting.LLM.Profiles
@@ -75,7 +65,7 @@ func createLLMForm() *widget.Form {
 	sysPromptEntry := widget.NewMultiLineEntry()
 	sysPromptEntry.Wrapping = fyne.TextWrapWord
 	sysPromptEntry.SetMinRowsVisible(3)
-	sysPromptEntry.SetPlaceHolder("可选：填写角色译名表、语气偏好等补充提示词（留空使用内置漫画/游戏本地化提示词）")
+	sysPromptEntry.SetPlaceHolder("可选：填写角色译名表、语气偏好等补充提示词（留空使用内置提示词）")
 
 	var profileSelect *widget.Select
 	updatingSelect := false
@@ -147,9 +137,14 @@ func createLLMForm() *widget.Form {
 		}
 	})
 
-	refreshProfileSelect(selectedID)
-	loadProfileFields(selectedID)
-	loadGlobalFields()
+	syncFromConfig := func() {
+		refreshProfileSelect(configs.Setting.LLM.ActiveProfileID)
+		loadProfileFields(configs.Setting.LLM.ActiveProfileID)
+		loadGlobalFields()
+	}
+
+	syncFromConfig()
+	mw.addStateListener(syncFromConfig)
 
 	addBtn := widget.NewButton("新增配置", func() {
 		newID := fmt.Sprintf("custom-%d", time.Now().Unix()%100000)
@@ -174,8 +169,6 @@ func createLLMForm() *widget.Form {
 			return
 		}
 		configs.WriteSettingToFile()
-		refreshProfileSelect(configs.Setting.LLM.ActiveProfileID)
-		loadProfileFields(configs.Setting.LLM.ActiveProfileID)
 		mw.notifyStateChanged()
 	})
 
@@ -246,7 +239,7 @@ func createLLMForm() *widget.Form {
 	form.AppendItem(widget.NewFormItem("图片最大边长", maxEdgeEntry))
 	form.AppendItem(widget.NewFormItem("补充提示词", sysPromptEntry))
 
-	form.SubmitText = "保存并启用"
+	form.SubmitText = "保存模型参数"
 	form.OnSubmit = func() {
 		draft := buildDraftProfile()
 		if draft.BaseURL == "" {
@@ -293,17 +286,165 @@ func createLLMForm() *widget.Form {
 		configs.Setting.LLM.SystemPrompt = strings.TrimSpace(sysPromptEntry.Text)
 		configs.WriteSettingToFile()
 
-		refreshProfileSelect(draft.ID)
 		mw.notifyStateChanged()
-		dialog.ShowInformation("提示", "已保存并启用："+draft.Name, mw.Window)
+		dialog.ShowInformation("提示", "已保存高级模型参数："+draft.Name, mw.Window)
 	}
 
 	form.CancelText = "重置"
-	form.OnCancel = func() {
-		refreshProfileSelect(configs.Setting.LLM.ActiveProfileID)
-		loadProfileFields(configs.Setting.LLM.ActiveProfileID)
-		loadGlobalFields()
+	form.OnCancel = syncFromConfig
+
+	return form
+}
+
+func createAdvancedAppForm() *widget.Form {
+	form := &widget.Form{}
+
+	remindLabel := widget.NewLabel("支持的按键：Ctrl、Shift、Alt、F1-F12、A-Z | 输入格式：Ctrl+Shift+T")
+	remindLabel.Wrapping = fyne.TextWrapWord
+
+	translateEntry := widget.NewEntry()
+	captureEntry := widget.NewEntry()
+	tcEntry := widget.NewEntry()
+	overlayEntry := widget.NewEntry()
+	autoWatchEntry := widget.NewEntry()
+	ctcEntry := widget.NewEntry()
+
+	opacityEntry := widget.NewEntry()
+	fontScaleEntry := widget.NewEntry()
+	fontPathEntry := widget.NewEntry()
+	fontPathEntry.SetPlaceHolder("留空自动选用系统微软雅黑/黑体/Noto CJK")
+	autoWatchMsEntry := widget.NewEntry()
+
+	sourceLangCombo := widget.NewSelect(langMap.SourceLangOrder, nil)
+	showRawText := widget.NewCheck("字幕/窗口模式同时显示原文", nil)
+	defaultTray := widget.NewCheck("启动时默认隐藏到系统托盘", nil)
+
+	syncFromConfig := func() {
+		opacityEntry.SetText(fmt.Sprintf("%.2f", configs.Setting.AppSetting.OverlayOpacity))
+		fontScaleEntry.SetText(fmt.Sprintf("%.2f", configs.Setting.AppSetting.FontScale))
+		fontPathEntry.SetText(configs.Setting.AppSetting.FontPath)
+		autoWatchMsEntry.SetText(strconv.Itoa(configs.Setting.AppSetting.AutoWatchMs))
+		sourceLangCombo.SetSelected(langMap.DisplayName(configs.Setting.AppSetting.SourceLang))
+		showRawText.SetChecked(configs.Setting.AppSetting.ShowRawText)
+		defaultTray.SetChecked(configs.Setting.AppSetting.DefaultTray)
+
+		hk := configs.Setting.HotKey
+		translateEntry.SetText(hk.Translate)
+		captureEntry.SetText(hk.Capture)
+		tcEntry.SetText(hk.CaptureTranslate)
+		overlayEntry.SetText(hk.ToggleOverlay)
+		autoWatchEntry.SetText(hk.ToggleAutoWatch)
+		ctcEntry.SetText(hk.CaptureToClipboard)
 	}
+
+	syncFromConfig()
+	mw.addStateListener(syncFromConfig)
+
+	form.AppendItem(widget.NewFormItem("源语言提示", sourceLangCombo))
+	form.AppendItem(widget.NewFormItem("覆盖层不透明度 (0.5~1)", opacityEntry))
+	form.AppendItem(widget.NewFormItem("字体缩放 (0.7~1.6)", fontScaleEntry))
+	form.AppendItem(widget.NewFormItem("自定义字体路径", fontPathEntry))
+	form.AppendItem(widget.NewFormItem("自动监测间隔 (ms)", autoWatchMsEntry))
+	form.AppendItem(widget.NewFormItem("显示原文", showRawText))
+	form.AppendItem(widget.NewFormItem("默认托盘", defaultTray))
+	form.AppendItem(widget.NewFormItem("快捷键说明", remindLabel))
+	form.AppendItem(widget.NewFormItem("翻译当前源热键", translateEntry))
+	form.AppendItem(widget.NewFormItem("准星选窗/框选热键", captureEntry))
+	form.AppendItem(widget.NewFormItem("自由捕捉翻译热键", tcEntry))
+	form.AppendItem(widget.NewFormItem("隐藏/显示覆盖层热键", overlayEntry))
+	form.AppendItem(widget.NewFormItem("开关自动监测热键", autoWatchEntry))
+	form.AppendItem(widget.NewFormItem("捕捉复制剪贴板热键", ctcEntry))
+
+	form.SubmitText = "保存显示与热键"
+	form.OnSubmit = func() {
+		opacity, err := strconv.ParseFloat(strings.TrimSpace(opacityEntry.Text), 32)
+		if err != nil || opacity < 0.5 || opacity > 1.0 {
+			dialog.ShowError(fmt.Errorf("覆盖层不透明度必须在 0.5 ~ 1.0 之间"), mw.Window)
+			return
+		}
+		fontScale, err := strconv.ParseFloat(strings.TrimSpace(fontScaleEntry.Text), 32)
+		if err != nil || fontScale < 0.7 || fontScale > 1.6 {
+			dialog.ShowError(fmt.Errorf("字体缩放必须在 0.7 ~ 1.6 之间"), mw.Window)
+			return
+		}
+		watchMs, err := strconv.Atoi(strings.TrimSpace(autoWatchMsEntry.Text))
+		if err != nil || watchMs < 250 {
+			dialog.ShowError(fmt.Errorf("自动监测间隔必须为 ≥ 250 的整数（毫秒）"), mw.Window)
+			return
+		}
+
+		tText := strings.TrimSpace(translateEntry.Text)
+		cText := strings.TrimSpace(captureEntry.Text)
+		tcText := strings.TrimSpace(tcEntry.Text)
+		ovText := strings.TrimSpace(overlayEntry.Text)
+		awText := strings.TrimSpace(autoWatchEntry.Text)
+		ctcText := strings.TrimSpace(ctcEntry.Text)
+
+		hotkeyChecks := []struct {
+			label string
+			text  string
+		}{
+			{"翻译当前源热键", tText},
+			{"准星选窗/框选热键", cText},
+			{"自由捕捉翻译热键", tcText},
+			{"隐藏/显示覆盖层热键", ovText},
+			{"开关自动监测热键", awText},
+			{"捕捉复制剪贴板热键", ctcText},
+		}
+		seen := make(map[string]string, len(hotkeyChecks))
+		for _, item := range hotkeyChecks {
+			if item.text == "" {
+				dialog.ShowError(fmt.Errorf("请填写%s", item.label), mw.Window)
+				return
+			}
+			mods, key, err := ParseHotKey(item.text)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("%s格式错误：%v", item.label, err), mw.Window)
+				return
+			}
+			var modMask int
+			for _, m := range mods {
+				modMask |= int(m)
+			}
+			norm := fmt.Sprintf("%d:%d", modMask, int(key))
+			if prev, exists := seen[norm]; exists {
+				dialog.ShowError(fmt.Errorf("%s 与 %s 冲突", item.label, prev), mw.Window)
+				return
+			}
+			seen[norm] = item.label
+		}
+
+		srcLang, ok := langMap.LangUnMap[sourceLangCombo.Selected]
+		if !ok {
+			dialog.ShowError(fmt.Errorf("无效的源语言：%s", sourceLangCombo.Selected), mw.Window)
+			return
+		}
+
+		configs.Setting.HotKey.Translate = tText
+		configs.Setting.HotKey.Capture = cText
+		configs.Setting.HotKey.CaptureTranslate = tcText
+		configs.Setting.HotKey.ToggleOverlay = ovText
+		configs.Setting.HotKey.ToggleAutoWatch = awText
+		configs.Setting.HotKey.CaptureToClipboard = ctcText
+
+		configs.Setting.AppSetting.OverlayOpacity = float32(opacity)
+		configs.Setting.AppSetting.FontScale = float32(fontScale)
+		configs.Setting.AppSetting.FontPath = strings.TrimSpace(fontPathEntry.Text)
+		configs.Setting.AppSetting.AutoWatchMs = watchMs
+		configs.Setting.AppSetting.SourceLang = srcLang
+		configs.Setting.AppSetting.ShowRawText = showRawText.Checked
+		configs.Setting.AppSetting.DefaultTray = defaultTray.Checked
+		configs.WriteSettingToFile()
+
+		UnregisterAllHotKey()
+		RegisterAllHotKey()
+		mw.notifyStateChanged()
+
+		dialog.ShowInformation("保存成功", "高级设置已保存并生效", mw.Window)
+	}
+
+	form.CancelText = "重置"
+	form.OnCancel = syncFromConfig
 
 	return form
 }

@@ -238,25 +238,97 @@ func (mw *MainWindow) captureRegionForTranslate(rect image.Rectangle) (*image.RG
 	return utils.CaptureImg(rect.Min, rect.Max)
 }
 
-// FixedCaptureRect 返回当前保存的固定翻译选区。
+// FixedCaptureRect 返回当前保存的固定选区或上次绑定窗口坐标。
 func FixedCaptureRect() image.Rectangle {
 	c := configs.Setting.Capture
 	return image.Rect(c.StartX, c.StartY, c.EndX, c.EndY)
 }
 
-// TranslateFixedRegion 翻译用户预设的固定屏幕区域。
-func (mw *MainWindow) TranslateFixedRegion() {
+func (mw *MainWindow) resolveFixedTarget() (hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow bool, err error) {
+	c := configs.Setting.Capture
+	if c.Mode == configs.CaptureModeWindow {
+		h := mw.boundHWND.Load()
+		var (
+			info utils.WindowInfo
+			ok   bool
+		)
+		if h != 0 {
+			if cur, gErr := utils.GetWindowBounds(h); gErr == nil {
+				info = cur
+				ok = true
+			}
+		}
+		if !ok {
+			candidates, lErr := utils.ListCapturableWindows()
+			if lErr == nil {
+				if matched, found := utils.MatchWindow(candidates, c.WindowClass, c.WindowTitle); found {
+					mw.boundHWND.Store(matched.Handle)
+					info = matched
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("未找到绑定窗口（%s），请重新选择窗口或按 %s", c.WindowTitle, configs.Setting.HotKey.Capture)
+		}
+		cb := info.HitRect()
+		sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
+		return info.Handle, cb, sub, true, nil
+	}
+
 	rect := FixedCaptureRect()
 	if rect.Empty() {
-		mw.showWindowText("请先使用选区热键框选固定翻译区域（默认 Ctrl+Shift+O）")
-		return
+		return 0, image.Rectangle{}, image.Rectangle{}, false, fmt.Errorf("请先绑定窗口或按 %s 框选翻译区域", configs.Setting.HotKey.Capture)
 	}
-	mw.TranslateRect(rect, nil)
+	return 0, rect, rect, false, nil
+}
+
+func (mw *MainWindow) captureFixedImage(hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow, hideUI bool) (*image.RGBA, error) {
+	if isWindow && hwnd != 0 {
+		fullImg, err := utils.CaptureWindowImage(hwnd, clientBounds)
+		if err != nil {
+			return nil, err
+		}
+		if targetRect != clientBounds {
+			local := targetRect.Sub(clientBounds.Min).Intersect(fullImg.Bounds())
+			if !local.Empty() {
+				return utils.ToRGBA(fullImg.SubImage(local)), nil
+			}
+		}
+		return fullImg, nil
+	}
+	if hideUI {
+		return mw.captureRegionForTranslate(targetRect)
+	}
+	return utils.CaptureImg(targetRect.Min, targetRect.Max)
+}
+
+// TranslateFixedRegion 翻译当前绑定的窗口源或固定屏幕区域。
+func (mw *MainWindow) TranslateFixedRegion() {
+	go func() {
+		defer logHelper.RecoverPanic("translate-fixed-region")
+		hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget()
+		if err != nil {
+			mw.showWindowText(err.Error())
+			return
+		}
+		var img *image.RGBA
+		img, err = mw.captureFixedImage(hwnd, cb, targetRect, isWindow, true)
+		if err != nil {
+			logHelper.Error("捕捉画面失败: %v", err)
+			mw.showStatusOnTarget(targetRect, mw.useNativeOverlay(), fmt.Sprintf("截图失败: %v", err))
+			return
+		}
+		mw.translateRectInternal(targetRect, img, false)
+	}()
 }
 
 // TranslateRect 异步翻译指定屏幕区域（preCaptured 为空时自动在内存中截取）。
 func (mw *MainWindow) TranslateRect(rect image.Rectangle, preCaptured *image.RGBA) {
-	go mw.translateRectInternal(rect, preCaptured, false)
+	go func() {
+		defer logHelper.RecoverPanic("translate-rect")
+		mw.translateRectInternal(rect, preCaptured, false)
+	}()
 }
 
 func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *image.RGBA, fromAutoWatch bool) {
@@ -455,7 +527,7 @@ func (mw *MainWindow) stopAutoWatch() {
 	mw.notifyStateChanged()
 }
 
-// ToggleAutoWatch 开关固定区域自动画面变化监测翻译。
+// ToggleAutoWatch 开关固定区域或绑定窗口自动画面变化监测翻译。
 func (mw *MainWindow) ToggleAutoWatch() {
 	if mw.autoWatchActive.Load() {
 		mw.stopAutoWatch()
@@ -465,9 +537,8 @@ func (mw *MainWindow) ToggleAutoWatch() {
 		return
 	}
 
-	rect := FixedCaptureRect()
-	if rect.Empty() {
-		mw.showWindowText("请先使用选区热键框选固定翻译区域，再开启自动监测（默认 Ctrl+Shift+O）")
+	if _, _, _, _, err := mw.resolveFixedTarget(); err != nil {
+		mw.showWindowText(err.Error())
 		return
 	}
 
@@ -482,10 +553,11 @@ func (mw *MainWindow) ToggleAutoWatch() {
 		mw.App.SendNotification(fyne.NewNotification("自动监测", "已开启自动翻译监测"))
 	})
 
-	go mw.runAutoWatchLoop(ctx, rect)
+	go mw.runAutoWatchLoop(ctx)
 }
 
-func (mw *MainWindow) runAutoWatchLoop(ctx context.Context, rect image.Rectangle) {
+func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
+	defer logHelper.RecoverPanic("auto-watch-loop")
 	defer func() {
 		mw.autoWatchActive.Store(false)
 		mw.notifyStateChanged()
@@ -507,23 +579,22 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context, rect image.Rectangle
 		translatedCurrent bool
 	)
 
-	// 若覆盖层无法从截屏排除，跳过自遮挡抓拍以免死循环。
-	canSilentCapture := mw.Overlay == nil || mw.Overlay.IsExcludedFromCapture()
+	// 若覆盖层无法从截屏排除，跳过屏幕区域自遮挡抓拍以免死循环（窗口 PrintWindow 模式不受影响）。
+	canSilentRegionCapture := mw.Overlay == nil || mw.Overlay.IsExcludedFromCapture()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			var img *image.RGBA
-			var err error
-			if canSilentCapture {
-				img, err = utils.CaptureImg(rect.Min, rect.Max)
-			} else if mw.Overlay != nil && mw.Overlay.IsVisible() {
+			hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget()
+			if err != nil {
 				continue
-			} else {
-				img, err = utils.CaptureImg(rect.Min, rect.Max)
 			}
+			if !isWindow && !canSilentRegionCapture && mw.Overlay != nil && mw.Overlay.IsVisible() {
+				continue
+			}
+			img, err := mw.captureFixedImage(hwnd, cb, targetRect, isWindow, false)
 			if err != nil {
 				logHelper.Warn("自动监测截图失败: %v", err)
 				continue
@@ -560,7 +631,11 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context, rect image.Rectangle
 			hasLastTranslated = true
 			lastTranslatedSig = sig
 			translatedCurrent = true
-			go mw.translateRectInternal(rect, img, true)
+			rectCopy := targetRect
+			go func() {
+				defer logHelper.RecoverPanic("auto-watch-translate")
+				mw.translateRectInternal(rectCopy, img, true)
+			}()
 		}
 	}
 }
