@@ -39,18 +39,19 @@ type Config struct {
 }
 
 type Capture struct {
-	Mode        string  `json:"mode,omitempty"`         // "window" | "region"
-	WindowTitle string  `json:"window_title,omitempty"` // 绑定窗口标题（重启后用于自动重连）
-	WindowClass string  `json:"window_class,omitempty"` // 绑定窗口类名（提高重连准确性）
-	StartX      int     `json:"start_x"`
-	StartY      int     `json:"start_y"`
-	EndX        int     `json:"end_x"`
-	EndY        int     `json:"end_y"`
-	HasSubRect  bool    `json:"has_sub_rect,omitempty"` // 窗口模式下是否只截取客户区相对子区域
-	SubRelX     float64 `json:"sub_rel_x,omitempty"`
-	SubRelY     float64 `json:"sub_rel_y,omitempty"`
-	SubRelW     float64 `json:"sub_rel_w,omitempty"`
-	SubRelH     float64 `json:"sub_rel_h,omitempty"`
+	Mode          string  `json:"mode,omitempty"`           // "window" | "region"
+	WindowTitle   string  `json:"window_title,omitempty"`   // 绑定窗口标题（重启后用于严格重连）
+	WindowClass   string  `json:"window_class,omitempty"`   // 绑定窗口类名
+	WindowProcess string  `json:"window_process,omitempty"` // 绑定进程名（防止 Chrome_WidgetWin_1 跨应用误绑）
+	StartX        int     `json:"start_x"`
+	StartY        int     `json:"start_y"`
+	EndX          int     `json:"end_x"`
+	EndY          int     `json:"end_y"`
+	HasSubRect    bool    `json:"has_sub_rect,omitempty"` // 窗口模式下是否只截取客户区相对子区域
+	SubRelX       float64 `json:"sub_rel_x,omitempty"`
+	SubRelY       float64 `json:"sub_rel_y,omitempty"`
+	SubRelW       float64 `json:"sub_rel_w,omitempty"`
+	SubRelH       float64 `json:"sub_rel_h,omitempty"`
 }
 
 type LLMProfile struct {

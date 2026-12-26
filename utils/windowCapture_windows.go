@@ -189,6 +189,15 @@ func ListCapturableWindows() ([]WindowInfo, error) {
 	return FilterCapturableWindows(copied, uint32(os.Getpid())), nil
 }
 
+// IsWindowAlive 判断指定窗口句柄是否仍然存在（最小化/暂隐仍返回 true，关闭销毁返回 false）。
+func IsWindowAlive(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	r, _, _ := procIsWindow.Call(hwnd)
+	return r != 0
+}
+
 // GetWindowBounds 刷新并返回指定 HWND 当前的窗口与客户区物理坐标。
 func GetWindowBounds(hwnd uintptr) (WindowInfo, error) {
 	info, ok := readWindowInfo(hwnd)

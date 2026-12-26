@@ -11,6 +11,10 @@ func ListCapturableWindows() ([]WindowInfo, error) {
 	return nil, errors.New("当前平台暂不支持窗口列表捕捉")
 }
 
+func IsWindowAlive(hwnd uintptr) bool {
+	return hwnd != 0
+}
+
 func GetWindowBounds(_ uintptr) (WindowInfo, error) {
 	return WindowInfo{}, errors.New("当前平台暂不支持窗口绑定")
 }

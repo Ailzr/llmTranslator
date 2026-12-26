@@ -48,14 +48,25 @@ func TestWindowCaptureHelpers(t *testing.T) {
 		{Handle: 3, Title: "Tiny", Class: "T", PID: 200, ClientBounds: image.Rect(0, 0, 20, 20)},
 		{Handle: 4, Title: "となりのヤングジャンプ - Chrome", Class: "Chrome_WidgetWin_1", Process: "chrome.exe", PID: 300, ClientBounds: image.Rect(100, 50, 1100, 850)},
 		{Handle: 5, Title: "MyGame", Class: "UnityWndClass", Process: "game.exe", PID: 400, ClientBounds: image.Rect(0, 0, 1920, 1080)},
+		{Handle: 6, Title: "project - Visual Studio Code", Class: "Chrome_WidgetWin_1", Process: "Code.exe", PID: 500, ClientBounds: image.Rect(0, 0, 1920, 1080)},
 	}
 	filtered := FilterCapturableWindows(raw, 100)
-	if len(filtered) != 2 {
-		t.Fatalf("expected 2 capturable windows, got %d", len(filtered))
+	if len(filtered) != 3 {
+		t.Fatalf("expected 3 capturable windows, got %d", len(filtered))
 	}
-	matched, ok := MatchWindow(filtered, "Chrome_WidgetWin_1", "ヤングジャンプ")
+	matched, ok := MatchWindow(filtered, "Chrome_WidgetWin_1", "ヤングジャンプ", "chrome.exe")
 	if !ok || matched.Handle != 4 {
 		t.Fatalf("expected chrome match, got ok=%v win=%+v", ok, matched)
+	}
+	// Closing Chrome must NEVER hijack VS Code just because both share Chrome_WidgetWin_1.
+	onlyVSCode := []WindowInfo{raw[5]}
+	if hijacked, found := MatchWindow(onlyVSCode, "Chrome_WidgetWin_1", "となりのヤングジャンプ", "chrome.exe"); found {
+		t.Fatalf("must not hijack unrelated Chrome_WidgetWin_1 window: %+v", hijacked)
+	}
+	// Same process with completely different title must also fail closed.
+	otherChrome := []WindowInfo{{Handle: 7, Title: "Gmail - Chrome", Class: "Chrome_WidgetWin_1", Process: "chrome.exe", PID: 600, ClientBounds: image.Rect(0, 0, 1200, 800)}}
+	if wrong, found := MatchWindow(otherChrome, "Chrome_WidgetWin_1", "となりのヤングジャンプ", "chrome.exe"); found {
+		t.Fatalf("must not hijack unrelated tab in same process: %+v", wrong)
 	}
 	if label := matched.DisplayLabel(); label != "[chrome.exe] となりのヤングジャンプ - Chrome" {
 		t.Fatalf("unexpected display label: %q", label)

@@ -57,47 +57,46 @@ func FilterCapturableWindows(windows []WindowInfo, selfPID uint32) []WindowInfo 
 	return out
 }
 
-// MatchWindow 按“类名+完整标题 > 完整标题 > 类名+包含标题 > 包含标题”匹配已保存窗口。
-func MatchWindow(candidates []WindowInfo, className, titleHint string) (WindowInfo, bool) {
+// MatchWindow 严格按“进程+类名+完整标题 > 进程+完整标题 > 进程+类名+标题匹配”匹配已保存窗口。
+// 严禁仅凭类名（如 Chrome_WidgetWin_1）兜底，以免原窗口关闭后误绑 VS Code / Edge / 其他标签页并误烧云端 API。
+func MatchWindow(candidates []WindowInfo, className, titleHint, processHint string) (WindowInfo, bool) {
 	className = strings.TrimSpace(className)
 	titleHint = strings.TrimSpace(titleHint)
-	if className == "" && titleHint == "" {
+	processHint = strings.TrimSpace(processHint)
+	if titleHint == "" {
 		return WindowInfo{}, false
 	}
 
-	if className != "" && titleHint != "" {
-		for _, w := range candidates {
-			if w.Class == className && w.Title == titleHint {
-				return w, true
-			}
+	procMatches := func(w WindowInfo) bool {
+		if processHint == "" {
+			return true
 		}
+		return strings.EqualFold(w.Process, processHint)
 	}
-	if titleHint != "" {
-		for _, w := range candidates {
-			if w.Title == titleHint {
-				return w, true
-			}
-		}
-	}
-	if className != "" && titleHint != "" {
-		lowerTitle := strings.ToLower(titleHint)
-		for _, w := range candidates {
-			if w.Class == className && strings.Contains(strings.ToLower(w.Title), lowerTitle) {
-				return w, true
-			}
-		}
-	}
-	if titleHint != "" {
-		lowerTitle := strings.ToLower(titleHint)
-		for _, w := range candidates {
-			if strings.Contains(strings.ToLower(w.Title), lowerTitle) {
-				return w, true
-			}
-		}
-	}
+
 	if className != "" {
 		for _, w := range candidates {
-			if w.Class == className {
+			if procMatches(w) && w.Class == className && w.Title == titleHint {
+				return w, true
+			}
+		}
+	}
+	for _, w := range candidates {
+		if procMatches(w) && w.Title == titleHint {
+			return w, true
+		}
+	}
+	if len([]rune(titleHint)) >= 2 {
+		lowerTitle := strings.ToLower(titleHint)
+		if className != "" {
+			for _, w := range candidates {
+				if procMatches(w) && w.Class == className && strings.Contains(strings.ToLower(w.Title), lowerTitle) {
+					return w, true
+				}
+			}
+		}
+		for _, w := range candidates {
+			if procMatches(w) && strings.Contains(strings.ToLower(w.Title), lowerTitle) {
 				return w, true
 			}
 		}

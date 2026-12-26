@@ -191,6 +191,7 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 	configs.Setting.Capture.Mode = configs.CaptureModeWindow
 	configs.Setting.Capture.WindowTitle = win.Title
 	configs.Setting.Capture.WindowClass = win.Class
+	configs.Setting.Capture.WindowProcess = win.Process
 	configs.Setting.Capture.HasSubRect = false
 	configs.Setting.Capture.SubRelX, configs.Setting.Capture.SubRelY = 0, 0
 	configs.Setting.Capture.SubRelW, configs.Setting.Capture.SubRelH = 0, 0
@@ -202,7 +203,7 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 		configs.Setting.Capture.EndY = hr.Max.Y
 	}
 	configs.WriteSettingToFile()
-	logHelper.WriteInfo("已绑定窗口源: hwnd=%d title=%q class=%q rect=%v", win.Handle, win.Title, win.Class, hr)
+	logHelper.WriteInfo("已绑定窗口源: hwnd=%d proc=%q title=%q class=%q rect=%v", win.Handle, win.Process, win.Title, win.Class, hr)
 	fyne.Do(mw.ResizeShowWindow)
 	mw.notifyStateChanged()
 }
@@ -322,6 +323,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.Setting.Capture.Mode = configs.CaptureModeWindow
 			configs.Setting.Capture.WindowTitle = res.Window.Title
 			configs.Setting.Capture.WindowClass = res.Window.Class
+			configs.Setting.Capture.WindowProcess = res.Window.Process
 			configs.Setting.Capture.HasSubRect = res.HasSubRect
 			configs.Setting.Capture.SubRelX = res.SubRelX
 			configs.Setting.Capture.SubRelY = res.SubRelY
@@ -331,7 +333,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.Setting.Capture.StartY = res.ScreenRect.Min.Y
 			configs.Setting.Capture.EndX = res.ScreenRect.Max.X
 			configs.Setting.Capture.EndY = res.ScreenRect.Max.Y
-			logHelper.WriteInfo("已保存窗口捕捉源: title=%q hasSub=%v rect=%v", res.Window.Title, res.HasSubRect, res.ScreenRect)
+			logHelper.WriteInfo("已保存窗口捕捉源: proc=%q title=%q hasSub=%v rect=%v", res.Window.Process, res.Window.Title, res.HasSubRect, res.ScreenRect)
 			fyne.Do(func() {
 				msg := "已绑定窗口：" + res.Window.DisplayLabel()
 				if res.HasSubRect {
@@ -344,6 +346,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.Setting.Capture.Mode = configs.CaptureModeRegion
 			configs.Setting.Capture.WindowTitle = ""
 			configs.Setting.Capture.WindowClass = ""
+			configs.Setting.Capture.WindowProcess = ""
 			configs.Setting.Capture.HasSubRect = false
 			configs.Setting.Capture.StartX = res.ScreenRect.Min.X
 			configs.Setting.Capture.StartY = res.ScreenRect.Min.Y

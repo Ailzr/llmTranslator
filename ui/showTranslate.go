@@ -256,36 +256,43 @@ func FixedCaptureRect() image.Rectangle {
 	return image.Rect(c.StartX, c.StartY, c.EndX, c.EndY)
 }
 
-func (mw *MainWindow) resolveFixedTarget() (hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow bool, err error) {
+var (
+	errBoundWindowClosed = errors.New("绑定窗口已关闭")
+	errBoundWindowHidden = errors.New("绑定窗口已最小化或暂不可见")
+)
+
+func (mw *MainWindow) resolveFixedTarget(allowReconnect bool) (hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow bool, err error) {
 	c := configs.Setting.Capture
 	if c.Mode == configs.CaptureModeWindow {
 		h := mw.boundHWND.Load()
-		var (
-			info utils.WindowInfo
-			ok   bool
-		)
 		if h != 0 {
 			if cur, gErr := utils.GetWindowBounds(h); gErr == nil {
-				info = cur
-				ok = true
+				cb := cur.HitRect()
+				sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
+				return cur.Handle, cb, sub, true, nil
 			}
+			// 句柄仍存在说明只是最小化/暂时隐藏，暂停抓取等待恢复，绝不乱跳其他窗口。
+			if utils.IsWindowAlive(h) {
+				return 0, image.Rectangle{}, image.Rectangle{}, true, errBoundWindowHidden
+			}
+			// 原绑定窗口已关闭销毁：清空句柄并严禁自动重连到其他窗口（防止误烧云端 API）。
+			mw.boundHWND.Store(0)
+			return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("%w（%s），请重新选择窗口或按 %s", errBoundWindowClosed, c.WindowTitle, configs.Setting.HotKey.Capture)
 		}
-		if !ok {
+
+		// 仅在程序刚启动尚未持有 HWND 且用户主动触发时，按“进程+类名+标题”做严格重连。
+		if allowReconnect {
 			candidates, lErr := utils.ListCapturableWindows()
 			if lErr == nil {
-				if matched, found := utils.MatchWindow(candidates, c.WindowClass, c.WindowTitle); found {
+				if matched, found := utils.MatchWindow(candidates, c.WindowClass, c.WindowTitle, c.WindowProcess); found {
 					mw.boundHWND.Store(matched.Handle)
-					info = matched
-					ok = true
+					cb := matched.HitRect()
+					sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
+					return matched.Handle, cb, sub, true, nil
 				}
 			}
 		}
-		if !ok {
-			return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("未找到绑定窗口（%s），请重新选择窗口或按 %s", c.WindowTitle, configs.Setting.HotKey.Capture)
-		}
-		cb := info.HitRect()
-		sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
-		return info.Handle, cb, sub, true, nil
+		return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("未找到绑定窗口（%s），请重新选择窗口或按 %s", c.WindowTitle, configs.Setting.HotKey.Capture)
 	}
 
 	rect := FixedCaptureRect()
@@ -319,7 +326,7 @@ func (mw *MainWindow) captureFixedImage(hwnd uintptr, clientBounds, targetRect i
 func (mw *MainWindow) TranslateFixedRegion() {
 	go func() {
 		defer logHelper.RecoverPanic("translate-fixed-region")
-		hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget()
+		hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget(true)
 		if err != nil {
 			mw.showWindowText(err.Error())
 			return
@@ -592,7 +599,7 @@ func (mw *MainWindow) ToggleAutoWatch() {
 		return
 	}
 
-	if _, _, _, _, err := mw.resolveFixedTarget(); err != nil {
+	if _, _, _, _, err := mw.resolveFixedTarget(true); err != nil {
 		mw.showWindowText(err.Error())
 		return
 	}
@@ -655,9 +662,28 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget()
+			hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget(false)
 			if err != nil {
-				continue
+				if errors.Is(err, errBoundWindowHidden) {
+					mw.cancelActiveTranslation()
+					if mw.Overlay != nil && mw.Overlay.IsVisible() {
+						mw.Overlay.Hide()
+					}
+					hasPrev = false
+					stableCount = 0
+					translatedCurrent = false
+					continue
+				}
+				// 目标窗口已关闭或丢失：立即取消在途请求、隐藏覆盖层并停止自动监测，杜绝误扣云端 API。
+				mw.cancelActiveTranslation()
+				if mw.Overlay != nil && mw.Overlay.IsVisible() {
+					mw.Overlay.Hide()
+				}
+				logHelper.WriteInfo("绑定窗口已关闭，已自动停止自动监测: %v", err)
+				fyne.Do(func() {
+					mw.App.SendNotification(fyne.NewNotification("自动监测已停止", "目标窗口已关闭，已自动停止监测以防误耗 API"))
+				})
+				return
 			}
 			useOverlay := mw.useNativeOverlay()
 			if !isWindow && !canSilentRegionCapture && mw.Overlay != nil && mw.Overlay.IsVisible() {
