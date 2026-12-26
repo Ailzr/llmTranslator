@@ -212,8 +212,13 @@ func tokenizeForWrap(s string) []string {
 	return tokens
 }
 
-// RenderStatusPill 在透明 w×h 画布的右上角绘制紧凑半透明状态提示胶囊（如“翻译中...”）。
+// RenderStatusPill 在透明 w×h 画布的右上角绘制紧凑半透明状态提示胶囊（如“翻译中... 2s”）。
 func (r *Renderer) RenderStatusPill(w, h int, label string, opts RenderOptions) *image.RGBA {
+	return r.RenderStatusPillColored(w, h, label, color.NRGBA{R: 56, G: 189, B: 248, A: 255}, opts)
+}
+
+// RenderStatusPillColored 绘制带彩色状态指示圆点的右上角胶囊提示。
+func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor color.NRGBA, opts RenderOptions) *image.RGBA {
 	if w <= 0 || h <= 0 {
 		return nil
 	}
@@ -233,25 +238,33 @@ func (r *Renderer) RenderStatusPill(w, h int, label string, opts RenderOptions) 
 	ascent := metrics.Ascent.Ceil()
 	descent := metrics.Descent.Ceil()
 
+	dotSize := 8
+	dotGap := 7
 	padX, padY := 12, 6
-	pillW := min(w-8, tw+padX*2)
-	pillH := min(h-8, ascent+descent+padY*2)
+	pillW := min(w-8, tw+padX*2+dotSize+dotGap)
+	pillH := min(h-8, max(dotSize+padY*2, ascent+descent+padY*2))
 	if pillW < 24 || pillH < 18 {
 		return dst
 	}
 
-	margin := 8
+	margin := 10
 	x2 := w - margin
 	y1 := margin
 	x1 := max(margin, x2-pillW)
 	y2 := min(h-margin, y1+pillH)
 	rect := image.Rect(x1, y1, x2, y2)
 
-	bg := color.NRGBA{R: 18, G: 20, B: 26, A: 210}
+	bg := color.NRGBA{R: 18, G: 20, B: 26, A: 225}
 	fillRoundedRect(dst, rect, float64(pillH)/2.0, bg)
+	strokeRoundedRect(dst, rect, float64(pillH)/2.0, 1.0, color.NRGBA{R: 255, G: 255, B: 255, A: 48})
 
+	dotX := x1 + padX
+	dotY := y1 + (rect.Dy()-dotSize)/2
+	fillRoundedRect(dst, image.Rect(dotX, dotY, dotX+dotSize, dotY+dotSize), float64(dotSize)/2.0, dotColor)
+
+	textRect := image.Rect(dotX+dotSize+dotGap, y1, x2-padX, y2)
 	textCol := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
-	drawSingleLineCentered(dst, rect, face, label, textCol)
+	drawSingleLineCentered(dst, textRect, face, label, textCol)
 	return dst
 }
 
@@ -297,7 +310,8 @@ func (r *Renderer) RenderSubtitleHUD(w, h int, src *image.RGBA, text string, opt
 	return dst
 }
 
-// RenderInPlaceBlocks 在完全透明的 w×h 画布上按各气泡/文本框坐标采样底色并原位重绘译文。
+// RenderInPlaceBlocks 在完全透明的 w×h 画布上严格贴合各气泡/文本框原坐标采样底色并重绘译文，
+// 不向外强行扩宽以免遮挡相邻漫画画面；狭长竖排日漫气泡自动切换为从右到左竖排中文排版。
 func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.RegionBlock, opts RenderOptions) *image.RGBA {
 	if w <= 0 || h <= 0 {
 		return nil
@@ -312,7 +326,7 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 	defer r.mu.Unlock()
 
 	canvasBounds := image.Rect(0, 0, w, h)
-	baseAlpha := uint8(math.Round(255 * float64(max(opts.Opacity, 0.88))))
+	baseAlpha := uint8(math.Round(255 * float64(max(opts.Opacity, 0.90))))
 
 	for _, blk := range blocks {
 		text := strings.TrimSpace(blk.Text)
@@ -324,24 +338,10 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		x2 := int(math.Round(float64(blk.Box[2]) * float64(w) / 1000.0))
 		y2 := int(math.Round(float64(blk.Box[3]) * float64(h) / 1000.0))
 
-		// 外扩 4px 以完全盖住原文字边缘/抗锯齿
-		rect := image.Rect(x1-4, y1-4, x2+4, y2+4).Intersect(canvasBounds)
+		// 仅外扩 1px 盖住原文字抗锯齿边缘，严禁向外大范围扩宽遮挡其他画面。
+		rect := image.Rect(x1-1, y1-1, x2+1, y2+1).Intersect(canvasBounds)
 		if rect.Empty() {
 			continue
-		}
-
-		// 对狭长的日漫竖排气泡适度围绕中心横向拓宽，方便横排中文舒适阅读。
-		bw, bh := rect.Dx(), rect.Dy()
-		if bw < 110 && float64(bh) > float64(bw)*1.3 && len([]rune(text)) > 4 {
-			targetW := min(canvasBounds.Dx(), max(bw, min(220, int(float64(bh)*0.85))))
-			cx := (rect.Min.X + rect.Max.X) / 2
-			nx1 := max(0, cx-targetW/2)
-			nx2 := nx1 + targetW
-			if nx2 > canvasBounds.Max.X {
-				nx2 = canvasBounds.Max.X
-				nx1 = max(0, nx2-targetW)
-			}
-			rect.Min.X, rect.Max.X = nx1, nx2
 		}
 
 		// 采样原图矩形边框色，浅底用深字、深底用浅字。
@@ -355,22 +355,177 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 			fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
 		}
 
-		radius := min(12.0, float64(min(rect.Dx(), rect.Dy()))/4.0)
+		radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))/4.0)
 		fillRoundedRect(dst, rect, radius, bgCol)
 
-		padX := clampInt(rect.Dx()/16, 4, 12)
-		padY := clampInt(rect.Dy()/16, 3, 10)
-		inner := image.Rect(rect.Min.X+padX, rect.Min.Y+padY, max(rect.Min.X+padX+8, rect.Max.X-padX), max(rect.Min.Y+padY+8, rect.Max.Y-padY))
-
-		maxSize := max(12, int(math.Round(float64(clampInt(min(inner.Dx(), inner.Dy()), 16, 34))*float64(opts.FontScale))))
-		if maxSize > 36 {
-			maxSize = 36
+		padX := clampInt(rect.Dx()/18, 2, 8)
+		padY := clampInt(rect.Dy()/18, 2, 8)
+		inner := image.Rect(
+			rect.Min.X+padX,
+			rect.Min.Y+padY,
+			max(rect.Min.X+padX+4, rect.Max.X-padX),
+			max(rect.Min.Y+padY+4, rect.Max.Y-padY),
+		).Intersect(rect)
+		if inner.Empty() {
+			continue
 		}
-		face, lines, lineH := r.fitTextInBox(text, inner.Dx(), inner.Dy(), 10, maxSize, opts.FontPath)
+
+		maxSize := max(10, int(math.Round(float64(clampInt(min(inner.Dx(), inner.Dy()), 14, 30))*float64(opts.FontScale))))
+		if maxSize > 32 {
+			maxSize = 32
+		}
+		if shouldRenderVertical(inner, text) {
+			face, cols, colW, stepY := r.fitVerticalTextInBox(text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
+			drawVerticalColumnsCentered(dst, inner, face, cols, colW, stepY, fgCol)
+			continue
+		}
+		face, lines, lineH := r.fitTextInBox(text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
 		drawLinesCentered(dst, inner, face, lines, lineH, fgCol)
 	}
 
 	return dst
+}
+
+func hasCJKRunes(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldRenderVertical(box image.Rectangle, text string) bool {
+	if box.Dx() <= 0 || box.Dy() <= 0 {
+		return false
+	}
+	return float64(box.Dy()) > float64(box.Dx())*1.45 && len([]rune(text)) >= 3 && hasCJKRunes(text)
+}
+
+func mapVerticalRune(r rune) rune {
+	switch r {
+	case '—', '–', '-':
+		return '丨'
+	case '…':
+		return '︙'
+	case '（':
+		return '︵'
+	case '）':
+		return '︶'
+	case '「':
+		return '﹁'
+	case '」':
+		return '﹂'
+	case '『':
+		return '﹃'
+	case '』':
+		return '﹄'
+	case '《':
+		return '︽'
+	case '》':
+		return '︾'
+	case '【':
+		return '︻'
+	case '】':
+		return '︼'
+	}
+	return r
+}
+
+func splitVerticalColumns(text string, maxRows int) [][]rune {
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	var cols [][]rune
+	paragraphs := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for _, para := range paragraphs {
+		para = strings.TrimSpace(para)
+		if para == "" {
+			continue
+		}
+		var col []rune
+		for _, r := range para {
+			vr := mapVerticalRune(r)
+			if len(col) >= maxRows && !isLeadingForbiddenPunct(r) {
+				cols = append(cols, col)
+				col = nil
+			}
+			col = append(col, vr)
+		}
+		if len(col) > 0 {
+			cols = append(cols, col)
+		}
+	}
+	return cols
+}
+
+func (r *Renderer) fitVerticalTextInBox(text string, boxW, boxH, minSize, maxSize int, fontPath string) (font.Face, [][]rune, int, int) {
+	if maxSize < minSize {
+		maxSize = minSize
+	}
+	var (
+		lastFace font.Face
+		lastCols [][]rune
+		lastColW int
+		lastStep int
+	)
+	for size := maxSize; size >= minSize; size-- {
+		face := r.fonts.FaceForSize(size, fontPath)
+		stepY := int(math.Round(float64(size) * 1.12))
+		if stepY < size+1 {
+			stepY = size + 1
+		}
+		colW := int(math.Round(float64(size) * 1.22))
+		if colW < size+2 {
+			colW = size + 2
+		}
+		maxRows := max(1, boxH/stepY)
+		cols := splitVerticalColumns(text, maxRows)
+		totalW := len(cols) * colW
+		lastFace, lastCols, lastColW, lastStep = face, cols, colW, stepY
+		if totalW <= boxW || size == minSize {
+			return face, cols, colW, stepY
+		}
+	}
+	return lastFace, lastCols, lastColW, lastStep
+}
+
+func drawVerticalColumnsCentered(dst *image.RGBA, rect image.Rectangle, face font.Face, cols [][]rune, colW, stepY int, col color.NRGBA) {
+	if len(cols) == 0 {
+		return
+	}
+	metrics := face.Metrics()
+	ascent := metrics.Ascent.Ceil()
+	totalW := len(cols) * colW
+	startRight := rect.Max.X - max(0, (rect.Dx()-totalW)/2)
+	d := &font.Drawer{
+		Dst:  dst,
+		Src:  image.NewUniform(col),
+		Face: face,
+	}
+	for ci, runes := range cols {
+		colRight := startRight - ci*colW
+		colLeft := colRight - colW
+		if colRight < rect.Min.X {
+			break
+		}
+		colH := len(runes) * stepY
+		startY := rect.Min.Y + max(0, (rect.Dy()-colH)/2) + ascent
+		for ri, rn := range runes {
+			y := startY + ri*stepY
+			if y-ascent > rect.Max.Y {
+				break
+			}
+			ch := string(rn)
+			gw := font.MeasureString(face, ch).Ceil()
+			x := colLeft + max(0, (colW-gw)/2)
+			if x < rect.Min.X {
+				x = rect.Min.X
+			}
+			d.Dot = fixed.P(x, y)
+			d.DrawString(ch)
+		}
+	}
 }
 
 func (r *Renderer) fitTextInBox(text string, boxW, boxH, minSize, maxSize int, fontPath string) (font.Face, []string, int) {

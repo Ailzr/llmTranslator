@@ -49,12 +49,15 @@ func TestRendererOutputs(t *testing.T) {
 	r := NewRenderer()
 	opts := RenderOptions{Opacity: 0.92, FontScale: 1.0}
 
-	pill := r.RenderStatusPill(400, 200, "Translating...", opts)
+	pill := r.RenderStatusPillColored(400, 200, "翻译中... 2s", color.NRGBA{R: 56, G: 189, B: 248, A: 255}, opts)
 	if pill == nil || pill.Bounds() != image.Rect(0, 0, 400, 200) {
 		t.Fatalf("unexpected pill bounds: %v", pill)
 	}
 	if pill.RGBAAt(10, 180).A != 0 {
 		t.Fatalf("expected bottom-left corner of status pill canvas to remain transparent")
+	}
+	if pill.RGBAAt(380, 22).A == 0 {
+		t.Fatalf("expected top-right status pill area to be drawn")
 	}
 
 	src := image.NewRGBA(image.Rect(0, 0, 400, 300))
@@ -65,24 +68,33 @@ func TestRendererOutputs(t *testing.T) {
 		t.Fatalf("expected subtitle HUD center pixel to be opaque/translucent")
 	}
 
-	// Narrow vertical bubble should widen horizontally around center without crashing.
+	// Narrow vertical manga bubble must strictly stay inside its detected box (no horizontal spillover!).
+	// Box: x1=450/1000*400=180, x2=560/1000*400=224 -> padded 1px => [179..225]
 	blocks := []llm.RegionBlock{
-		{Box: [4]int{450, 100, 560, 700}, Text: "Hello from a narrow manga speech bubble!"},
+		{Box: [4]int{450, 100, 560, 700}, Text: "你好呀，这是一段竖排漫画气泡台词！"},
 	}
 	replaced := r.RenderInPlaceBlocks(400, 300, src, blocks, opts)
 	if replaced == nil {
 		t.Fatalf("expected non-nil replacement image")
 	}
-	// Transparent outside bubble region
 	if replaced.RGBAAt(5, 5).A != 0 {
 		t.Fatalf("expected corner pixel outside bubble to remain transparent")
 	}
-	// Center inside bubble is filled
 	if replaced.RGBAAt(200, 120).A == 0 {
 		t.Fatalf("expected bubble center pixel to be filled")
 	}
-	// Verify widening expanded left of original x1 (450/1000 * 400 - 4 = 176 -> widened past 160)
-	if replaced.RGBAAt(150, 120).A == 0 {
-		t.Fatalf("expected narrow vertical bubble to widen horizontally")
+	if replaced.RGBAAt(170, 120).A != 0 || replaced.RGBAAt(235, 120).A != 0 {
+		t.Fatalf("expected narrow vertical bubble NOT to overflow horizontally onto neighboring art")
+	}
+
+	if !shouldRenderVertical(image.Rect(0, 0, 44, 180), "你好世界啊") {
+		t.Fatalf("expected tall CJK bubble to use vertical layout")
+	}
+	if shouldRenderVertical(image.Rect(0, 0, 200, 60), "你好世界啊") {
+		t.Fatalf("expected wide bubble to use horizontal layout")
+	}
+	cols := splitVerticalColumns("一二三四五", 2)
+	if len(cols) != 3 || string(cols[0]) != "一二" || string(cols[2]) != "五" {
+		t.Fatalf("unexpected vertical column split: %+v", cols)
 	}
 }

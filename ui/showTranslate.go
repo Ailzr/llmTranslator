@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
 	"llmTranslator/pkg/llm"
 	"llmTranslator/pkg/overlay"
 	"llmTranslator/utils"
 	"strings"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -96,9 +98,19 @@ func (mw *MainWindow) showWindowText(text string) {
 	})
 }
 
+var (
+	statusDotBlue  = color.NRGBA{R: 56, G: 189, B: 248, A: 255}
+	statusDotAmber = color.NRGBA{R: 251, G: 191, B: 36, A: 255}
+	statusDotRed   = color.NRGBA{R: 248, G: 113, B: 113, A: 255}
+)
+
 func (mw *MainWindow) showStatusOnTarget(rect image.Rectangle, useOverlay bool, label string) {
+	mw.showStatusOnTargetColored(rect, useOverlay, label, statusDotBlue)
+}
+
+func (mw *MainWindow) showStatusOnTargetColored(rect image.Rectangle, useOverlay bool, label string, dot color.NRGBA) {
 	if useOverlay {
-		if pill := mw.Renderer.RenderStatusPill(rect.Dx(), rect.Dy(), label, mw.renderOptions()); pill != nil {
+		if pill := mw.Renderer.RenderStatusPillColored(rect.Dx(), rect.Dy(), label, dot, mw.renderOptions()); pill != nil {
 			if err := mw.Overlay.Show(rect, pill); err != nil {
 				logHelper.Warn("显示覆盖层状态失败: %v", err)
 			}
@@ -331,9 +343,10 @@ func (mw *MainWindow) TranslateRect(rect image.Rectangle, preCaptured *image.RGB
 	}()
 }
 
-func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *image.RGBA, fromAutoWatch bool) {
+// translateRectInternal 执行一次翻译请求，返回 true 表示该帧已完成翻译（未取消、未报错）。
+func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *image.RGBA, fromAutoWatch bool) bool {
 	if rect.Empty() {
-		return
+		return false
 	}
 	ctx, seq := mw.beginTranslation()
 	defer mw.finishTranslation(seq)
@@ -348,29 +361,67 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		if err != nil {
 			logHelper.Error("区域截图失败: %v", err)
 			if !fromAutoWatch {
-				mw.showStatusOnTarget(rect, useOverlay, fmt.Sprintf("截图失败: %v", err))
+				mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("截图失败: %v", err), statusDotRed)
 			}
-			return
+			return false
 		}
 	}
 	if !mw.isCurrentSeq(seq) {
-		return
+		return false
 	}
 
-	if !fromAutoWatch {
-		mw.showStatusOnTarget(rect, useOverlay, "翻译中...")
-	} else if useOverlay && !mw.Overlay.IsVisible() {
-		mw.showStatusOnTarget(rect, true, "识别变化...")
+	// 无论手动触发还是自动监测翻页，调用 LLM 时立刻展示带计时的加载胶囊，让用户明确感知已触发。
+	var (
+		loadingMu        sync.Mutex
+		stopLoading      bool
+		closeLoadingOnce sync.Once
+	)
+	loadingDone := make(chan struct{})
+	haltLoading := func() {
+		loadingMu.Lock()
+		stopLoading = true
+		loadingMu.Unlock()
+		closeLoadingOnce.Do(func() { close(loadingDone) })
 	}
+	defer haltLoading()
+
+	mw.showStatusOnTargetColored(rect, useOverlay, "翻译中... 0s", statusDotBlue)
+	startedAt := time.Now()
+	go func() {
+		defer logHelper.RecoverPanic("loading-pill-timer")
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loadingDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				elapsed := int(time.Since(startedAt).Seconds())
+				if elapsed < 1 {
+					elapsed = 1
+				}
+				loadingMu.Lock()
+				if stopLoading || !mw.isCurrentSeq(seq) {
+					loadingMu.Unlock()
+					return
+				}
+				mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("翻译中... %ds", elapsed), statusDotBlue)
+				loadingMu.Unlock()
+			}
+		}
+	}()
 
 	imgBytes, mime, imgW, imgH, err := utils.PrepareImageForLLM(img, configs.Setting.LLM.MaxImageEdge)
 	if err != nil {
+		haltLoading()
 		logHelper.Error("图像编码失败: %v", err)
-		mw.showStatusOnTarget(rect, useOverlay, fmt.Sprintf("图像编码失败: %v", err))
-		return
+		mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("图像编码失败: %v", err), statusDotRed)
+		return false
 	}
 	if !mw.isCurrentSeq(seq) {
-		return
+		return false
 	}
 
 	history := mw.snapshotHistory()
@@ -379,12 +430,13 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	// 模式一：画面原位替换（漫画气泡 / 游戏多区域）
 	if useOverlay && mode == configs.DisplayModeOverlayReplace {
 		blocks, rawFallback, err := llm.TranslateImageRegions(ctx, imgBytes, mime, imgW, imgH, history)
+		haltLoading()
 		if !mw.isCurrentSeq(seq) || errors.Is(err, context.Canceled) {
-			return
+			return false
 		}
 		if err != nil {
-			mw.showStatusOnTarget(rect, true, fmt.Sprintf("翻译失败: %v", trimErr(err)))
-			return
+			mw.showStatusOnTargetColored(rect, true, fmt.Sprintf("翻译失败: %v", trimErr(err)), statusDotRed)
+			return false
 		}
 		if len(blocks) > 0 {
 			overlayImg := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, blocks, opts)
@@ -405,7 +457,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				origJoined.WriteString(b.Original)
 			}
 			mw.appendHistory(origJoined.String(), joined.String())
-			return
+			return true
 		}
 		if rawFallback != "" {
 			// 模型未返回结构化 JSON 时优雅回退为字幕卡片
@@ -415,15 +467,15 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 				mw.storeLastOverlay(rect, hud)
 			}
 			mw.appendHistory("", rawFallback)
-			return
+			return true
 		}
 		// 无文字：自动监测静默隐藏，手动触发显示轻量提示
 		if fromAutoWatch {
 			mw.Overlay.Hide()
 		} else {
-			mw.showStatusOnTarget(rect, true, "未检测到文字")
+			mw.showStatusOnTargetColored(rect, true, "未检测到文字", statusDotAmber)
 		}
-		return
+		return true
 	}
 
 	// 模式二/三：流式字幕覆盖或独立译文窗口
@@ -452,27 +504,30 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	}
 
 	result, err := llm.TranslateImageSubtitle(ctx, imgBytes, mime, history, func(delta string) {
+		haltLoading()
 		streamBuf.WriteString(delta)
 		renderProgress(streamBuf.String(), false)
 	})
+	haltLoading()
 	if !mw.isCurrentSeq(seq) || errors.Is(err, context.Canceled) {
-		return
+		return false
 	}
 	if err != nil {
-		mw.showStatusOnTarget(rect, useOverlay, fmt.Sprintf("翻译失败: %v", trimErr(err)))
-		return
+		mw.showStatusOnTargetColored(rect, useOverlay, fmt.Sprintf("翻译失败: %v", trimErr(err)), statusDotRed)
+		return false
 	}
 	result = strings.TrimSpace(result)
 	if result == "" {
 		if fromAutoWatch && useOverlay {
 			mw.Overlay.Hide()
 		} else {
-			mw.showStatusOnTarget(rect, useOverlay, "未检测到文字")
+			mw.showStatusOnTargetColored(rect, useOverlay, "未检测到文字", statusDotAmber)
 		}
-		return
+		return true
 	}
 	renderProgress(result, true)
 	mw.appendHistory("", result)
+	return true
 }
 
 func trimErr(err error) string {
@@ -571,8 +626,11 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 	defer ticker.Stop()
 
 	var (
+		sigMu             sync.Mutex
 		hasLastTranslated bool
 		lastTranslatedSig [utils.FrameSigEdge * utils.FrameSigEdge]uint8
+		inFlightSig       [utils.FrameSigEdge * utils.FrameSigEdge]uint8
+		hasInFlight       bool
 		hasPrev           bool
 		prevSig           [utils.FrameSigEdge * utils.FrameSigEdge]uint8
 		stableCount       int
@@ -581,6 +639,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 
 	// 若覆盖层无法从截屏排除，跳过屏幕区域自遮挡抓拍以免死循环（窗口 PrintWindow 模式不受影响）。
 	canSilentRegionCapture := mw.Overlay == nil || mw.Overlay.IsExcludedFromCapture()
+	useOverlay := mw.useNativeOverlay()
 
 	for {
 		select {
@@ -615,26 +674,48 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			} else {
 				stableCount = 0
 				translatedCurrent = false
-				// 画面开始滚动/打字变化时，取消旧的过期请求，避免旧译文闪回
+				sigMu.Lock()
+				hasInFlight = false
+				sigMu.Unlock()
+				// 画面开始滚动/翻页/打字变化时，取消旧请求并立刻提示用户已检测到变化。
 				mw.cancelActiveTranslation()
+				if useOverlay {
+					mw.showStatusOnTargetColored(targetRect, true, "等待稳定...", statusDotAmber)
+				}
 				continue
 			}
 
 			if stableCount < 2 || translatedCurrent {
 				continue
 			}
-			if hasLastTranslated && utils.FrameDiffMAD(sig, lastTranslatedSig) <= 6.5 {
+			sigMu.Lock()
+			sameAsTranslated := hasLastTranslated && utils.FrameDiffMAD(sig, lastTranslatedSig) <= 6.5
+			sameAsInFlight := hasInFlight && utils.FrameDiffMAD(sig, inFlightSig) <= 6.5
+			sigMu.Unlock()
+			if sameAsTranslated || sameAsInFlight {
 				translatedCurrent = true
 				continue
 			}
 
-			hasLastTranslated = true
-			lastTranslatedSig = sig
+			sigMu.Lock()
+			hasInFlight = true
+			inFlightSig = sig
+			sigMu.Unlock()
 			translatedCurrent = true
 			rectCopy := targetRect
+			sigCopy := sig
 			go func() {
 				defer logHelper.RecoverPanic("auto-watch-translate")
-				mw.translateRectInternal(rectCopy, img, true)
+				completed := mw.translateRectInternal(rectCopy, img, true)
+				sigMu.Lock()
+				if hasInFlight && inFlightSig == sigCopy {
+					hasInFlight = false
+				}
+				if completed {
+					hasLastTranslated = true
+					lastTranslatedSig = sigCopy
+				}
+				sigMu.Unlock()
 			}()
 		}
 	}

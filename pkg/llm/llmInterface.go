@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
@@ -115,7 +116,11 @@ func TranslateImageSubtitle(ctx context.Context, imgData []byte, mime string, hi
 
 	res, err := client.Chat(cctx, req)
 	if err != nil {
-		logHelper.Error("截图字幕翻译失败: %v", err)
+		if !errors.Is(err, context.Canceled) {
+			logHelper.Error("截图字幕翻译失败: %v", err)
+		} else {
+			logHelper.Debug("截图字幕翻译已取消（画面已切换）")
+		}
 		return "", err
 	}
 	return res, nil
@@ -142,7 +147,11 @@ func TranslateImageRegions(ctx context.Context, imgData []byte, mime string, img
 
 	raw, err := client.Chat(cctx, req)
 	if err != nil {
-		logHelper.Error("截图区域翻译失败: %v", err)
+		if !errors.Is(err, context.Canceled) {
+			logHelper.Error("截图区域翻译失败: %v", err)
+		} else {
+			logHelper.Debug("截图区域翻译已取消（画面已切换）")
+		}
 		return nil, "", err
 	}
 	blocks, structured := ParseRegionBlocks(raw, imgW, imgH)
