@@ -1,14 +1,17 @@
 package ocr
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"llmTranslator/configs"
 	"llmTranslator/langMap"
 	"llmTranslator/logHelper"
 	"net/http"
-	"os"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 type DangoOCR struct {
@@ -37,60 +40,73 @@ type dangoRequest struct {
 	Language  string
 }
 
+var dangoHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 func (d *DangoOCR) TestOCR(testFilePath string) bool {
-	if d.GetOCR(testFilePath) == "" {
+	text, err := d.GetOCR(testFilePath)
+	if err != nil {
+		logHelper.Error("DangoOCR测试失败: %v", err)
 		return false
 	}
-	return true
+	return strings.TrimSpace(text) != ""
 }
 
 func parseDangoResponse(dangoResponse *DangoResponse) string {
-	result := ""
+	lines := make([]string, 0, len(dangoResponse.Data))
 	for _, data := range dangoResponse.Data {
-		result += data.Words
+		if data.Words != "" {
+			lines = append(lines, data.Words)
+		}
 	}
-	return result
+	return strings.Join(lines, "\n")
 }
 
-func (d *DangoOCR) GetOCR(filePath string) string {
-	baseUrl := configs.Setting.OCR.BaseUrl[configs.Setting.OCR.Provider]
-	lang := langMap.LangMapToDango[configs.Setting.OCR.Lang]
-	workDir, err := os.Getwd()
-	if err != nil {
-		logHelper.Error("获取工作目录失败: %v", err)
-		return ""
+func (d *DangoOCR) GetOCR(filePath string) (string, error) {
+	baseUrl := strings.TrimRight(configs.Setting.OCR.BaseUrl["dango"], "/")
+	if baseUrl == "" {
+		return "", fmt.Errorf("DangoOCR BaseUrl 未配置")
 	}
-	filePath = workDir + "/" + filePath
+	lang, ok := langMap.LangMapToDango[configs.Setting.OCR.Lang]
+	if !ok {
+		return "", fmt.Errorf("DangoOCR 不支持的语言: %s", configs.Setting.OCR.Lang)
+	}
+	absPath, err := filepath.Abs(filePath)
+	if err != nil {
+		return "", fmt.Errorf("获取图片绝对路径失败: %w", err)
+	}
 
 	req := &dangoRequest{
-		ImagePath: filePath,
+		ImagePath: absPath,
 		Language:  lang,
 	}
 
 	reqBody, err := json.Marshal(req)
 	if err != nil {
-		logHelper.Error("json marshal error: %v", err)
-		return ""
+		return "", fmt.Errorf("JSON序列化失败: %w", err)
 	}
 	apiURL := baseUrl + "/ocr/api"
 
-	res, err := http.Post(apiURL, "application/json", strings.NewReader(string(reqBody)))
+	res, err := dangoHTTPClient.Post(apiURL, "application/json", bytes.NewReader(reqBody))
 	if err != nil {
-		logHelper.Error("ocr api error: %v", err)
-		return ""
+		return "", fmt.Errorf("DangoOCR请求失败: %w", err)
 	}
 	defer res.Body.Close()
-	dangoResponse := &DangoResponse{}
+
 	body, err := io.ReadAll(res.Body)
-	err = json.Unmarshal(body, dangoResponse)
 	if err != nil {
-		logHelper.Error("json unmarshal error: %v", err)
-		return ""
+		return "", fmt.Errorf("读取DangoOCR响应失败: %w", err)
 	}
-	if dangoResponse.Code != 0 {
-		logHelper.Error("ocr api error: %v", dangoResponse.Message)
-		return ""
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("DangoOCR返回错误: %s (%d)", string(body), res.StatusCode)
 	}
 
-	return parseDangoResponse(dangoResponse)
+	dangoResponse := &DangoResponse{}
+	if err = json.Unmarshal(body, dangoResponse); err != nil {
+		return "", fmt.Errorf("解析DangoOCR响应失败: %w", err)
+	}
+	if dangoResponse.Code != 0 {
+		return "", fmt.Errorf("DangoOCR接口错误: %s", dangoResponse.Message)
+	}
+
+	return parseDangoResponse(dangoResponse), nil
 }

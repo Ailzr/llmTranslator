@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"fyne.io/fyne/v2"
 	"image"
 	"llmTranslator/logHelper"
@@ -8,20 +9,32 @@ import (
 )
 
 func (mw *MainWindow) CaptureAndTranslate() {
-	mw.CaptureSelectArea(func(sel image.Rectangle) {
+	mw.CaptureSelectArea(func(screen *image.RGBA, sel image.Rectangle) {
 		fyne.Do(func() {
-			mw.CaptureWindow.Close()
+			mw.closeCaptureWindow()
 		})
 
 		go func() {
-			screen, err := utils.LoadPngFromTmp("screen")
-			if err != nil {
-				logHelper.Error(err.Error())
+			if sel.Empty() {
+				mw.ShowTranslate("选区无效")
 				return
 			}
-			subImg := screen.SubImage(sel)
-			utils.SaveImgToPng(subImg.(*image.RGBA), "tmp")
-			mw.Translate()
+			if !translateBusy.CompareAndSwap(false, true) {
+				mw.ShowTranslate("正在处理上一次翻译，请稍候...")
+				return
+			}
+			defer translateBusy.Store(false)
+
+			subImg := utils.ToRGBA(screen.SubImage(sel))
+			if err := utils.SaveImgToPng(subImg, "tmp"); err != nil {
+				logHelper.Error("保存截图失败: %v", err)
+				fyne.Do(func() {
+					mw.restoreMainWindowIfNeeded()
+				})
+				mw.ShowTranslate(fmt.Sprintf("保存截图失败: %v", err))
+				return
+			}
+			mw.translateSync()
 		}()
 	})
 }

@@ -29,17 +29,17 @@ func TestConn() bool {
 	return llm.TestLLM()
 }
 
-func Translate(text string) string {
+func Translate(text string) (string, error) {
 	// 调用翻译函数
 	llm, err := NewLLMTool(configs.Setting.LLM.Provider)
 	if err != nil {
 		logHelper.Error("%v", err)
-		return ""
+		return "", err
 	}
 	respText, err := llm.Translate(text)
 	if err != nil {
 		logHelper.Error("%v", err)
-		return ""
+		return "", err
 	}
-	return respText
+	return respText, nil
 }

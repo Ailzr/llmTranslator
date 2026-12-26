@@ -2,14 +2,28 @@ package utils
 
 import (
 	"bytes"
+	"errors"
 	"golang.design/x/clipboard"
 	"image"
 	"image/png"
+	"sync"
+)
+
+var (
+	clipboardOnce    sync.Once
+	clipboardInitErr error
 )
 
 func ImageToClipboard(img image.Image) error {
-	//初始化
-	clipboard.Init()
+	if img == nil {
+		return errors.New("无法复制空图像到剪贴板")
+	}
+	clipboardOnce.Do(func() {
+		clipboardInitErr = clipboard.Init()
+	})
+	if clipboardInitErr != nil {
+		return clipboardInitErr
+	}
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {

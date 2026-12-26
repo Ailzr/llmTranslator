@@ -1,13 +1,19 @@
 package configs
 
 import (
-	"bytes"
 	"encoding/json"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 	"llmTranslator/logHelper"
 	"os"
+	"path/filepath"
+	"sync"
 	"time"
+)
+
+var (
+	configMu       sync.Mutex
+	configFilePath = filepath.Join("configs", "setting.json")
 )
 
 type Config struct {
@@ -70,26 +76,19 @@ type AppSetting struct {
 }
 
 func createDefaultConfig() {
-	file, err := os.OpenFile("configs/setting.json", os.O_CREATE, 0666)
-	if err != nil {
-		logHelper.Error("创建配置文件错误: %v", err)
-		return
-	}
-	err = file.Close()
-	if err != nil {
-		logHelper.Error("关闭配置文件错误: %v", err)
-		return
-	}
-
 	WriteSettingToFile()
 }
 
 func LoadSettingByFile() {
+	configMu.Lock()
+	defer configMu.Unlock()
+
 	if err := viper.ReadInConfig(); err != nil {
 		logHelper.Error("读取配置文件错误: %v", err)
 		return
 	}
 	decodeHook := mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeHookFunc(time.RFC3339Nano),
 		mapstructure.StringToTimeHookFunc(time.RFC3339),
 	)
 	if err := viper.Unmarshal(&Setting, viper.DecodeHook(decodeHook)); err != nil {
@@ -99,20 +98,42 @@ func LoadSettingByFile() {
 }
 
 func WriteSettingToFile() {
-	marshal, err := json.Marshal(Setting)
-	if err != nil {
-		logHelper.Error("创建默认配置时JSON序列化失败: %v", err)
-		return
-	}
-	err = viper.ReadConfig(bytes.NewReader(marshal))
-	if err != nil {
-		logHelper.Error("创建默认配置时读取配置文件错误: %v", err)
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	dir := filepath.Dir(configFilePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		logHelper.Error("创建配置目录错误: %v", err)
 		return
 	}
 
-	err = viper.WriteConfig()
+	marshal, err := json.MarshalIndent(Setting, "", "  ")
 	if err != nil {
-		logHelper.Error("创建默认配置时写入配置文件错误: %v", err)
+		logHelper.Error("配置JSON序列化失败: %v", err)
+		return
+	}
+
+	tmpFile, err := os.CreateTemp(dir, "setting-*.json.tmp")
+	if err != nil {
+		logHelper.Error("创建临时配置文件错误: %v", err)
+		return
+	}
+	tmpPath := tmpFile.Name()
+
+	if _, err = tmpFile.Write(marshal); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		logHelper.Error("写入临时配置文件错误: %v", err)
+		return
+	}
+	if err = tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		logHelper.Error("关闭临时配置文件错误: %v", err)
+		return
+	}
+	if err = os.Rename(tmpPath, configFilePath); err != nil {
+		_ = os.Remove(tmpPath)
+		logHelper.Error("替换配置文件错误: %v", err)
 		return
 	}
 }

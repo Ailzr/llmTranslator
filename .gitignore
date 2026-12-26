@@ -1,7 +1,7 @@
 .idea
 logs
 tmp_img
-ocr
+/ocr
 2.3.0.2
 configs/setting.json
 llmTranslator.exe

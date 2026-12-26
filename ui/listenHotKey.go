@@ -4,6 +4,7 @@ import (
 	"golang.design/x/hotkey"
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
+	"sync/atomic"
 )
 
 const (
@@ -18,113 +19,124 @@ var (
 	captureHotKey          *hotkey.Hotkey
 	captureTranslateHotKey *hotkey.Hotkey
 	captureImgToClipboard  *hotkey.Hotkey
+	translateBusy          atomic.Bool
 )
 
 func AddTranslateHotKey() {
-	// 注册全局热键
 	tHotKey := configs.Setting.HotKey.Translate
 	modKeys, key, err := ParseHotKey(tHotKey)
 	if err != nil {
+		translateHotKey = nil
 		logHelper.Error("解析热键失败: %v", err)
 		return
 	}
-	translateHotKey = hotkey.New(modKeys, key)
-	// 注册热键
-	if err = translateHotKey.Register(); err != nil {
+	hk := hotkey.New(modKeys, key)
+	if err = hk.Register(); err != nil {
+		translateHotKey = nil
 		logHelper.Error("注册热键失败: %v", err)
 		return
-	} else {
-		go func() {
-			for range translateHotKey.Keydown() {
-				hideWindowCapture()
-				mw.Translate()
-			}
-		}()
 	}
+	translateHotKey = hk
+	go func() {
+		for range hk.Keydown() {
+			if !translateBusy.CompareAndSwap(false, true) {
+				continue
+			}
+			ok := hideWindowCapture()
+			if ok {
+				mw.translateSync()
+			}
+			translateBusy.Store(false)
+		}
+	}()
 }
 
 func AddCaptureRectangleHotKey() {
 	cHotKey := configs.Setting.HotKey.Capture
 	modKeys, key, err := ParseHotKey(cHotKey)
 	if err != nil {
+		captureHotKey = nil
 		logHelper.Error("解析热键失败: %v", err)
 		return
 	}
-	captureHotKey = hotkey.New(modKeys, key)
-	if err = captureHotKey.Register(); err != nil {
+	hk := hotkey.New(modKeys, key)
+	if err = hk.Register(); err != nil {
+		captureHotKey = nil
 		logHelper.Error("注册热键失败: %v", err)
 		return
-	} else {
-		go func() {
-			for range captureHotKey.Keydown() {
-				mw.CaptureAndSaveSelection()
-			}
-		}()
 	}
+	captureHotKey = hk
+	go func() {
+		for range hk.Keydown() {
+			mw.CaptureAndSaveSelection()
+		}
+	}()
 }
 
 func AddCaptureTranslateHotKey() {
 	ctHotKey := configs.Setting.HotKey.CaptureTranslate
 	modKeys, key, err := ParseHotKey(ctHotKey)
 	if err != nil {
+		captureTranslateHotKey = nil
 		logHelper.Error("解析热键失败: %v", err)
 		return
 	}
-	captureTranslateHotKey = hotkey.New(modKeys, key)
-	if err = captureTranslateHotKey.Register(); err != nil {
+	hk := hotkey.New(modKeys, key)
+	if err = hk.Register(); err != nil {
+		captureTranslateHotKey = nil
 		logHelper.Error("注册热键失败: %v", err)
 		return
-	} else {
-		go func() {
-			for range captureTranslateHotKey.Keydown() {
-				mw.CaptureAndTranslate()
-			}
-		}()
 	}
+	captureTranslateHotKey = hk
+	go func() {
+		for range hk.Keydown() {
+			mw.CaptureAndTranslate()
+		}
+	}()
 }
 
-func AddCaptureImgToClipboradHotKey() {
+func AddCaptureImgToClipboardHotKey() {
 	citcHotKey := configs.Setting.HotKey.CaptureToClipboard
 	modKeys, key, err := ParseHotKey(citcHotKey)
 	if err != nil {
+		captureImgToClipboard = nil
 		logHelper.Error("解析热键失败: %v", err)
 		return
 	}
-	captureImgToClipboard = hotkey.New(modKeys, key)
-	if err = captureImgToClipboard.Register(); err != nil {
+	hk := hotkey.New(modKeys, key)
+	if err = hk.Register(); err != nil {
+		captureImgToClipboard = nil
 		logHelper.Error("注册热键失败: %v", err)
 		return
-	} else {
-		go func() {
-			for range captureImgToClipboard.Keydown() {
-				mw.CaptureToClipboard()
-			}
-		}()
 	}
+	captureImgToClipboard = hk
+	go func() {
+		for range hk.Keydown() {
+			mw.CaptureToClipboard()
+		}
+	}()
+}
+
+func unregisterIfSet(hk **hotkey.Hotkey) {
+	if *hk == nil {
+		return
+	}
+	if err := (*hk).Unregister(); err != nil {
+		logHelper.Error("注销热键失败: %v", err)
+	}
+	*hk = nil
 }
 
 func UnregisterHotKey(closeKey string) {
 	switch closeKey {
 	case TranslateHotKey:
-		err := translateHotKey.Unregister()
-		if err != nil {
-			logHelper.Error("注销热键失败: %v", err)
-		}
+		unregisterIfSet(&translateHotKey)
 	case CaptureHotKey:
-		err := captureHotKey.Unregister()
-		if err != nil {
-			logHelper.Error("注销热键失败: %v", err)
-		}
+		unregisterIfSet(&captureHotKey)
 	case CaptureTranslateHotKey:
-		err := captureTranslateHotKey.Unregister()
-		if err != nil {
-			logHelper.Error("注销热键失败: %v", err)
-		}
+		unregisterIfSet(&captureTranslateHotKey)
 	case CaptureImgToClipboardHotKey:
-		err := captureImgToClipboard.Unregister()
-		if err != nil {
-			logHelper.Error("注销热键失败: %v", err)
-		}
+		unregisterIfSet(&captureImgToClipboard)
 	}
 }
 
@@ -139,5 +151,5 @@ func RegisterAllHotKey() {
 	AddTranslateHotKey()
 	AddCaptureRectangleHotKey()
 	AddCaptureTranslateHotKey()
-	AddCaptureImgToClipboradHotKey()
+	AddCaptureImgToClipboardHotKey()
 }

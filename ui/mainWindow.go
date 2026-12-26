@@ -6,6 +6,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/widget"
 	"llmTranslator/configs"
+	"llmTranslator/utils"
 	"net"
 	"os"
 )
@@ -24,10 +25,18 @@ type MainWindow struct {
 var mw = &MainWindow{}
 
 func Init() {
+	// 优先监听 ipc 端口，避免重复启动时闪现主窗口
+	var err error
+	mw.Listener, err = net.Listen("tcp", ipcPort)
+	if err != nil {
+		// 已有实例运行，发送激活信号并退出
+		sendActivateSignal()
+		os.Exit(0)
+	}
 
-	//新建app和main window
+	// 新建 app 和 main window
 	mw.App = app.New()
-	//mw.App.Settings().SetTheme(&customTheme{})
+	// mw.App.Settings().SetTheme(&customTheme{})
 	mw.Window = mw.App.NewWindow("llmTranslator")
 	if configs.Setting.AppSetting.DefaultTray {
 		mw.Window.Hide()
@@ -37,24 +46,24 @@ func Init() {
 		mw.isTray = false
 	}
 
-	//设置为主窗口
+	// 设置为主窗口
 	mw.Window.SetMaster()
 
-	//设置窗口大小和图标
+	// 设置窗口大小和图标
 	mw.Window.Resize(fyne.NewSize(800, 600))
 	mw.Window.SetIcon(resourceIconPng)
 
-	//监听ipc端口
-	var err error
-	mw.Listener, err = net.Listen("tcp", ipcPort)
-	if err != nil {
-		// 已有实例运行，发送激活信号并退出
-		sendActivateSignal()
-		os.Exit(0)
-	}
-
-	//监听激活信号
+	// 监听激活信号
 	go listenForActivateSignal(mw)
+
+	// 退出时清理资源
+	mw.App.Lifecycle().SetOnStopped(func() {
+		UnregisterAllHotKey()
+		if mw.Listener != nil {
+			_ = mw.Listener.Close()
+		}
+		_ = utils.StopDangoOCR()
+	})
 
 	//设置内容
 	tabs := container.NewAppTabs(

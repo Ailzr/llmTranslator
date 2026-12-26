@@ -1,9 +1,12 @@
 package ui
 
 import (
+	"errors"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
 	"net"
+	"strings"
+	"time"
 )
 
 func startTray(mw *MainWindow) {
@@ -12,6 +15,7 @@ func startTray(mw *MainWindow) {
 		m := fyne.NewMenu("llmTranslator",
 			fyne.NewMenuItem("显示", func() {
 				mw.Window.Show()
+				mw.Window.RequestFocus()
 				mw.isTray = false
 			}))
 		desk.SetSystemTrayMenu(m)
@@ -21,21 +25,20 @@ func startTray(mw *MainWindow) {
 	// 将关闭按钮修改为隐藏
 	mw.Window.SetCloseIntercept(func() {
 		mw.Window.Hide()
-
-		//将托盘状态设置为true
 		mw.isTray = true
 	})
 
 	// 将翻译结果展示窗口的关闭按钮也修改为隐藏
-	mw.TranslatorWindow.SetCloseIntercept(func() {
-		mw.TranslatorWindow.Hide()
-	})
-
+	if mw.TranslatorWindow != nil {
+		mw.TranslatorWindow.SetCloseIntercept(func() {
+			mw.TranslatorWindow.Hide()
+		})
+	}
 }
 
 // 发送激活信号到已有实例
 func sendActivateSignal() {
-	conn, err := net.Dial("tcp", ipcPort)
+	conn, err := net.DialTimeout("tcp", ipcPort, time.Second)
 	if err != nil {
 		return
 	}
@@ -48,20 +51,27 @@ func listenForActivateSignal(mw *MainWindow) {
 	for {
 		conn, err := mw.Listener.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			continue
 		}
-		buf := make([]byte, 8)
-		_, err = conn.Read(buf)
-		if err != nil {
-			return
-		}
-		if string(buf) == "activate" {
-			// 主线程中更新 UI
-			fyne.CurrentApp().SendNotification(fyne.NewNotification("提示", "已激活窗口"))
-			if mw.Window != nil {
-				mw.Window.Show()
-			}
-		}
+		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 32)
+		n, readErr := conn.Read(buf)
 		_ = conn.Close()
+		if readErr != nil || n == 0 {
+			continue
+		}
+		if strings.TrimSpace(string(buf[:n])) == "activate" {
+			fyne.Do(func() {
+				mw.App.SendNotification(fyne.NewNotification("提示", "已激活窗口"))
+				if mw.Window != nil {
+					mw.Window.Show()
+					mw.Window.RequestFocus()
+					mw.isTray = false
+				}
+			})
+		}
 	}
 }

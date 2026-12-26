@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"github.com/kbinani/screenshot"
 	"image"
+	"image/draw"
 	"image/png"
 	"os"
+	"path/filepath"
 )
 
 func CaptureAllScreen() (*image.RGBA, error) {
@@ -28,7 +30,7 @@ func CaptureAllScreen() (*image.RGBA, error) {
 }
 
 // CaptureImg函数用于截取屏幕上的指定区域
-func CaptureImg(min, max image.Point) (*image.RGBA, error) {
+func CaptureImg(minPt, maxPt image.Point) (*image.RGBA, error) {
 	// 获取当前活跃的显示器数量
 	n := screenshot.NumActiveDisplays()
 	// 如果没有找到显示器，则记录日志
@@ -37,18 +39,16 @@ func CaptureImg(min, max image.Point) (*image.RGBA, error) {
 	}
 	// 获取第一个显示器的边界
 	bounds := screenshot.GetDisplayBounds(0)
-
-	// 如果截取区域的宽度超过了显示器的宽度，则将宽度调整为显示器宽度减去x坐标
-	if min.X < 0 || max.X > bounds.Dx() {
-		return nil, errors.New("截屏宽度越界")
+	rect := image.Rect(minPt.X, minPt.Y, maxPt.X, maxPt.Y)
+	if rect.Empty() {
+		return nil, errors.New("截屏区域为空，请先框选有效区域")
 	}
-	// 如果截取区域的高度超过了显示器的高度，则将高度调整为显示器高度减去y坐标
-	if min.Y < 0 || max.Y > bounds.Dy() {
-		return nil, errors.New("截屏高度越界")
+	if !rect.In(bounds) {
+		return nil, fmt.Errorf("截屏区域越界: 选区%v 不在屏幕范围%v内", rect, bounds)
 	}
 
 	// 截取指定区域的图像
-	img, err := screenshot.CaptureRect(image.Rectangle{Min: min, Max: max})
+	img, err := screenshot.CaptureRect(rect)
 	// 如果截取图像时发生错误，则记录日志
 	if err != nil {
 		return nil, err
@@ -56,19 +56,39 @@ func CaptureImg(min, max image.Point) (*image.RGBA, error) {
 	return img, nil
 }
 
-func SaveImgToPng(img *image.RGBA, imgName string) {
-	// 定义保存图像的文件名
-	fileName := fmt.Sprintf("tmp_img/%s.png", imgName)
-	// 创建文件
-	file, _ := os.Create(fileName)
-	// 关闭文件
-	defer file.Close()
-	// 将图像保存为PNG格式
-	png.Encode(file, img)
+func SaveImgToPng(img image.Image, imgName string) error {
+	if img == nil {
+		return errors.New("无法保存空图像")
+	}
+	if err := os.MkdirAll("tmp_img", 0755); err != nil {
+		return fmt.Errorf("创建tmp_img目录失败: %w", err)
+	}
+
+	fileName := filepath.Join("tmp_img", fmt.Sprintf("%s.png", imgName))
+	tmpFile, err := os.CreateTemp("tmp_img", imgName+"-*.png.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时图片文件失败: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+
+	if err = png.Encode(tmpFile, img); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("编码PNG失败: %w", err)
+	}
+	if err = tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("关闭临时图片文件失败: %w", err)
+	}
+	if err = os.Rename(tmpPath, fileName); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("保存PNG文件失败: %w", err)
+	}
+	return nil
 }
 
 func LoadPngFromTmp(imgName string) (*image.RGBA, error) {
-	fileName := fmt.Sprintf("tmp_img/%s.png", imgName)
+	fileName := filepath.Join("tmp_img", fmt.Sprintf("%s.png", imgName))
 	file, err := os.Open(fileName)
 	if err != nil {
 		return nil, err
@@ -78,5 +98,16 @@ func LoadPngFromTmp(imgName string) (*image.RGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	return img.(*image.RGBA), nil
+	return ToRGBA(img), nil
+}
+
+// ToRGBA returns img as *image.RGBA without panicking if it uses another color model.
+func ToRGBA(img image.Image) *image.RGBA {
+	if rgba, ok := img.(*image.RGBA); ok {
+		return rgba
+	}
+	bounds := img.Bounds()
+	rgba := image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(rgba, rgba.Bounds(), img, bounds.Min, draw.Src)
+	return rgba
 }

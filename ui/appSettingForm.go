@@ -74,24 +74,42 @@ func createAppSettingForm() *widget.Form {
 			return
 		}
 		// 校验并拆分
-		_, _, err := ParseHotKey(tText)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("框选区翻译热键格式错误：%v", err), mw.Window)
+		hotkeyChecks := []struct {
+			label string
+			text  string
+		}{
+			{"框选区翻译热键", tText},
+			{"选区热键", cText},
+			{"截图翻译热键", tcText},
+			{"截图热键", ctcText},
+		}
+		seenHotkeys := make(map[string]string, len(hotkeyChecks))
+		for _, item := range hotkeyChecks {
+			mods, key, err := ParseHotKey(item.text)
+			if err != nil {
+				dialog.ShowError(fmt.Errorf("%s格式错误：%v", item.label, err), mw.Window)
+				return
+			}
+			var modMask int
+			for _, m := range mods {
+				modMask |= int(m)
+			}
+			norm := fmt.Sprintf("%d:%d", modMask, int(key))
+			if prev, exists := seenHotkeys[norm]; exists {
+				dialog.ShowError(fmt.Errorf("%s 与 %s 冲突", item.label, prev), mw.Window)
+				return
+			}
+			seenHotkeys[norm] = item.label
+		}
+
+		srcLang, ok := langMap.LangUnMap[sourceLangCombo.Selected]
+		if !ok {
+			dialog.ShowError(fmt.Errorf("无效的源语言：%s", sourceLangCombo.Selected), mw.Window)
 			return
 		}
-		_, _, err = ParseHotKey(cText)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("截图热键格式错误：%v", err), mw.Window)
-			return
-		}
-		_, _, err = ParseHotKey(tcText)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("截图翻译热键格式错误：%v", err), mw.Window)
-			return
-		}
-		_, _, err = ParseHotKey(ctcText)
-		if err != nil {
-			dialog.ShowError(fmt.Errorf("截图翻译热键格式错误：%v", err), mw.Window)
+		dstLang, ok := langMap.LangUnMap[targetLangCombo.Selected]
+		if !ok {
+			dialog.ShowError(fmt.Errorf("无效的目标语言：%s", targetLangCombo.Selected), mw.Window)
 			return
 		}
 
@@ -100,8 +118,8 @@ func createAppSettingForm() *widget.Form {
 		configs.Setting.HotKey.Capture = cText
 		configs.Setting.HotKey.CaptureTranslate = tcText
 		configs.Setting.HotKey.CaptureToClipboard = ctcText
-		configs.Setting.OCR.Lang = langMap.LangUnMap[sourceLangCombo.Selected]
-		configs.Setting.AppSetting.TargetLang = langMap.LangUnMap[targetLangCombo.Selected]
+		configs.Setting.OCR.Lang = srcLang
+		configs.Setting.AppSetting.TargetLang = dstLang
 		configs.Setting.AppSetting.ShowRawText = showRawText.Checked
 		configs.Setting.AppSetting.DefaultTray = defaultTray.Checked
 		configs.WriteSettingToFile()
@@ -115,9 +133,14 @@ func createAppSettingForm() *widget.Form {
 
 	form.CancelText = "取消"
 	form.OnCancel = func() {
-		translateEntry.SetText(trCombo)
-		captureEntry.SetText(cpCombo)
-		tcEntry.SetText(tcCombo)
+		translateEntry.SetText(configs.Setting.HotKey.Translate)
+		captureEntry.SetText(configs.Setting.HotKey.Capture)
+		tcEntry.SetText(configs.Setting.HotKey.CaptureTranslate)
+		ctcEntry.SetText(configs.Setting.HotKey.CaptureToClipboard)
+		sourceLangCombo.SetSelected(langMap.LangMap[configs.Setting.OCR.Lang])
+		targetLangCombo.SetSelected(langMap.LangMap[configs.Setting.AppSetting.TargetLang])
+		showRawText.SetChecked(configs.Setting.AppSetting.ShowRawText)
+		defaultTray.SetChecked(configs.Setting.AppSetting.DefaultTray)
 	}
 
 	return form

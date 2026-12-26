@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	"image/color"
 	"llmTranslator/pkg/llm"
@@ -13,44 +15,53 @@ import (
 func createHomeForm() *widget.Form {
 	var form *widget.Form
 
-	ocrConnLabel := canvas.NewText("", color.White)
-	llmConnLabel := canvas.NewText("", color.White)
+	neutralColor := theme.Color(theme.ColorNameForeground)
+	ocrConnLabel := canvas.NewText("", neutralColor)
+	llmConnLabel := canvas.NewText("", neutralColor)
 
-	testOCR := widget.NewButton("OCR测试", func() {
+	var testOCR, testLLM, translateBtn *widget.Button
+
+	testOCR = widget.NewButton("OCR测试", func() {
+		testOCR.Disable()
 		ocrConnLabel.Text = "测试中..."
-		ocrConnLabel.Color = color.White
+		ocrConnLabel.Color = theme.Color(theme.ColorNameForeground)
+		ocrConnLabel.Refresh()
 
 		go func() {
-			if ocr.OCRTest() {
-				fyne.Do(func() {
+			ok := ocr.OCRTest()
+			fyne.Do(func() {
+				if ok {
 					ocrConnLabel.Text = "OCR测试成功"
 					ocrConnLabel.Color = color.NRGBA{G: 0x80, A: 0xff}
-				})
-			} else {
-				fyne.Do(func() {
+				} else {
 					ocrConnLabel.Text = "OCR测试失败"
-					ocrConnLabel.Color = color.NRGBA{R: 0x80, A: 0xff}
-				})
-			}
+					ocrConnLabel.Color = color.NRGBA{R: 0xc0, A: 0xff}
+				}
+				ocrConnLabel.Refresh()
+				testOCR.Enable()
+			})
 		}()
-
 	})
 
-	testLLM := widget.NewButton("LLM测试", func() {
+	testLLM = widget.NewButton("LLM测试", func() {
+		testLLM.Disable()
 		llmConnLabel.Text = "测试中..."
-		llmConnLabel.Color = color.White
+		llmConnLabel.Color = theme.Color(theme.ColorNameForeground)
+		llmConnLabel.Refresh()
+
 		go func() {
-			if llm.TestConn() {
-				fyne.Do(func() {
+			ok := llm.TestConn()
+			fyne.Do(func() {
+				if ok {
 					llmConnLabel.Text = "LLM测试成功"
 					llmConnLabel.Color = color.NRGBA{G: 0x80, A: 0xff}
-				})
-			} else {
-				fyne.Do(func() {
+				} else {
 					llmConnLabel.Text = "LLM测试失败"
-					llmConnLabel.Color = color.NRGBA{R: 0x80, A: 0xff}
-				})
-			}
+					llmConnLabel.Color = color.NRGBA{R: 0xc0, A: 0xff}
+				}
+				llmConnLabel.Refresh()
+				testLLM.Enable()
+			})
 		}()
 	})
 
@@ -59,15 +70,22 @@ func createHomeForm() *widget.Form {
 	translateText := widget.NewLabel("")
 	translateText.Wrapping = fyne.TextWrapBreak
 
-	translateBtn := widget.NewButton("翻译", func() {
+	translateBtn = widget.NewButton("翻译", func() {
 		if translateInput.Text == "" {
 			return
 		}
+		input := translateInput.Text
+		translateBtn.Disable()
 		translateText.SetText("翻译中...")
 		go func() {
-			text := llm.Translate(translateInput.Text)
+			text, err := llm.Translate(input)
 			fyne.Do(func() {
-				translateText.SetText(text)
+				if err != nil {
+					translateText.SetText(fmt.Sprintf("翻译失败: %v", err))
+				} else {
+					translateText.SetText(text)
+				}
+				translateBtn.Enable()
 			})
 		}()
 	})
