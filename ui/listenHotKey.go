@@ -3,6 +3,7 @@ package ui
 import (
 	"llmTranslator/configs"
 	"llmTranslator/logHelper"
+	"sync"
 
 	"golang.design/x/hotkey"
 )
@@ -17,40 +18,46 @@ const (
 )
 
 var (
+	hotkeyMu               sync.Mutex
 	translateHotKey        *hotkey.Hotkey
 	captureHotKey          *hotkey.Hotkey
 	captureTranslateHotKey *hotkey.Hotkey
 	toggleOverlayHotKey    *hotkey.Hotkey
 	toggleAutoWatchHotKey  *hotkey.Hotkey
 	captureImgToClipboard  *hotkey.Hotkey
+	lastHotKeyErrors       map[string]error
 )
 
-func registerHotKey(name, combo string, target **hotkey.Hotkey, onPress func()) {
+func registerHotKeyLocked(name, combo string, target **hotkey.Hotkey, onPress func()) error {
 	modKeys, key, err := ParseHotKey(combo)
 	if err != nil {
 		*target = nil
 		logHelper.Error("解析%s热键(%s)失败: %v", name, combo, err)
-		return
+		return err
 	}
 	hk := hotkey.New(modKeys, key)
 	if err = hk.Register(); err != nil {
 		*target = nil
 		logHelper.Error("注册%s热键(%s)失败: %v", name, combo, err)
-		return
+		return err
 	}
 	*target = hk
 	go func() {
 		defer logHelper.RecoverPanic("hotkey-loop:" + name)
 		for range hk.Keydown() {
+			if mw.hotkeyEditingCount.Load() > 0 {
+				continue
+			}
 			func() {
 				defer logHelper.RecoverPanic("hotkey:" + name)
 				onPress()
 			}()
 		}
 	}()
+	return nil
 }
 
-func unregisterIfSet(hk **hotkey.Hotkey) {
+func unregisterIfSetLocked(hk **hotkey.Hotkey) {
 	if *hk == nil {
 		return
 	}
@@ -60,50 +67,94 @@ func unregisterIfSet(hk **hotkey.Hotkey) {
 	*hk = nil
 }
 
-func UnregisterHotKey(closeKey string) {
+func unregisterHotKeyLocked(closeKey string) {
 	switch closeKey {
 	case TranslateHotKey:
-		unregisterIfSet(&translateHotKey)
+		unregisterIfSetLocked(&translateHotKey)
 	case CaptureHotKey:
-		unregisterIfSet(&captureHotKey)
+		unregisterIfSetLocked(&captureHotKey)
 	case CaptureTranslateHotKey:
-		unregisterIfSet(&captureTranslateHotKey)
+		unregisterIfSetLocked(&captureTranslateHotKey)
 	case ToggleOverlayHotKey:
-		unregisterIfSet(&toggleOverlayHotKey)
+		unregisterIfSetLocked(&toggleOverlayHotKey)
 	case ToggleAutoWatchHotKey:
-		unregisterIfSet(&toggleAutoWatchHotKey)
+		unregisterIfSetLocked(&toggleAutoWatchHotKey)
 	case CaptureImgToClipboardHotKey:
-		unregisterIfSet(&captureImgToClipboard)
+		unregisterIfSetLocked(&captureImgToClipboard)
 	}
 }
 
+func UnregisterHotKey(closeKey string) {
+	hotkeyMu.Lock()
+	defer hotkeyMu.Unlock()
+	unregisterHotKeyLocked(closeKey)
+}
+
 func UnregisterAllHotKey() {
-	UnregisterHotKey(TranslateHotKey)
-	UnregisterHotKey(CaptureHotKey)
-	UnregisterHotKey(CaptureTranslateHotKey)
-	UnregisterHotKey(ToggleOverlayHotKey)
-	UnregisterHotKey(ToggleAutoWatchHotKey)
-	UnregisterHotKey(CaptureImgToClipboardHotKey)
+	hotkeyMu.Lock()
+	defer hotkeyMu.Unlock()
+	unregisterAllHotKeysLocked()
+}
+
+func unregisterAllHotKeysLocked() {
+	unregisterHotKeyLocked(TranslateHotKey)
+	unregisterHotKeyLocked(CaptureHotKey)
+	unregisterHotKeyLocked(CaptureTranslateHotKey)
+	unregisterHotKeyLocked(ToggleOverlayHotKey)
+	unregisterHotKeyLocked(ToggleAutoWatchHotKey)
+	unregisterHotKeyLocked(CaptureImgToClipboardHotKey)
+}
+
+func registerAllHotKeysLocked() map[string]error {
+	hk := configs.Setting.HotKey
+	errs := make(map[string]error)
+	entries := []struct {
+		id      string
+		name    string
+		combo   string
+		target  **hotkey.Hotkey
+		onPress func()
+	}{
+		{TranslateHotKey, "翻译当前源", hk.Translate, &translateHotKey, func() { mw.TranslateFixedRegion() }},
+		{CaptureHotKey, "准星选窗/框选", hk.Capture, &captureHotKey, func() { mw.CaptureAndSaveSelection() }},
+		{CaptureTranslateHotKey, "自由捕捉翻译", hk.CaptureTranslate, &captureTranslateHotKey, func() { mw.CaptureAndTranslate() }},
+		{ToggleOverlayHotKey, "隐藏/显示覆盖层", hk.ToggleOverlay, &toggleOverlayHotKey, func() { mw.ToggleOverlay() }},
+		{ToggleAutoWatchHotKey, "开关自动监测", hk.ToggleAutoWatch, &toggleAutoWatchHotKey, func() { mw.ToggleAutoWatch() }},
+		{CaptureImgToClipboardHotKey, "捕捉复制剪贴板", hk.CaptureToClipboard, &captureImgToClipboard, func() { mw.CaptureToClipboard() }},
+	}
+	for _, e := range entries {
+		if err := registerHotKeyLocked(e.name, e.combo, e.target, e.onPress); err != nil {
+			errs[e.id] = err
+		}
+	}
+	lastHotKeyErrors = make(map[string]error, len(errs))
+	for k, v := range errs {
+		lastHotKeyErrors[k] = v
+	}
+	return errs
 }
 
 func RegisterAllHotKey() {
-	hk := configs.Setting.HotKey
-	registerHotKey("固定选区翻译", hk.Translate, &translateHotKey, func() {
-		mw.TranslateFixedRegion()
-	})
-	registerHotKey("选区设置", hk.Capture, &captureHotKey, func() {
-		mw.CaptureAndSaveSelection()
-	})
-	registerHotKey("自由截图翻译", hk.CaptureTranslate, &captureTranslateHotKey, func() {
-		mw.CaptureAndTranslate()
-	})
-	registerHotKey("显示/隐藏覆盖层", hk.ToggleOverlay, &toggleOverlayHotKey, func() {
-		mw.ToggleOverlay()
-	})
-	registerHotKey("开关自动监测", hk.ToggleAutoWatch, &toggleAutoWatchHotKey, func() {
-		mw.ToggleAutoWatch()
-	})
-	registerHotKey("截图复制到剪贴板", hk.CaptureToClipboard, &captureImgToClipboard, func() {
-		mw.CaptureToClipboard()
-	})
+	hotkeyMu.Lock()
+	defer hotkeyMu.Unlock()
+	registerAllHotKeysLocked()
+}
+
+// ReloadAllHotKeys 原子地注销并重新注册全部全局热键，返回注册失败的条目映射（key 为热键 ID）。
+func ReloadAllHotKeys() map[string]error {
+	hotkeyMu.Lock()
+	defer hotkeyMu.Unlock()
+	unregisterAllHotKeysLocked()
+	return registerAllHotKeysLocked()
+}
+
+// GetHotKeyErrors 返回最近一次注册时的失败明细拷贝，用于在设置页直观提示被系统/其他程序占用的热键。
+func GetHotKeyErrors() map[string]error {
+	hotkeyMu.Lock()
+	defer hotkeyMu.Unlock()
+	out := make(map[string]error, len(lastHotKeyErrors))
+	for k, v := range lastHotKeyErrors {
+		out[k] = v
+	}
+	return out
 }

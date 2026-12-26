@@ -203,6 +203,7 @@ func (mw *MainWindow) BindWindowTarget(win utils.WindowInfo) {
 		configs.Setting.Capture.EndY = hr.Max.Y
 	}
 	configs.ClearDetectedScene()
+	mw.getGameLayouts().Reset()
 	configs.WriteSettingToFile()
 	if mw.Overlay != nil {
 		mw.Overlay.SetAnchorWindow(win.Handle)
@@ -218,6 +219,7 @@ func (mw *MainWindow) ClearCaptureTarget() {
 	mw.nextSceneDetectSeq()
 	mw.sceneDetectActive.Store(false)
 	mw.boundHWND.Store(0)
+	mw.getGameLayouts().Reset()
 	if mw.Overlay != nil {
 		mw.Overlay.SetAnchorWindow(0)
 	}
@@ -374,6 +376,7 @@ func (mw *MainWindow) CaptureAndSaveSelection() {
 			configs.ClearDetectedScene()
 			logHelper.WriteInfo("已保存固定区域: %v", res.ScreenRect)
 		}
+		mw.getGameLayouts().Reset()
 		configs.WriteSettingToFile()
 		fyne.Do(func() {
 			mw.ResizeShowWindow()

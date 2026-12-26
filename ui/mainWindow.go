@@ -38,12 +38,15 @@ type MainWindow struct {
 	lastTranslationText  string
 	history              []llm.HistoryTurn
 	frameCache           *frameTranslationCache
+	gameLayouts          *gameLayoutTracker
 	cancelTranslate      context.CancelFunc
 	translateSeq         uint64
 	autoWatchCancel      context.CancelFunc
 	autoWatchActive      atomic.Bool
 	translatorWinVisible atomic.Bool
+	hotkeyEditingCount   atomic.Int32
 	stateListeners       []func()
+	configListeners      []func()
 
 	captureMu         sync.Mutex
 	cancelCaptureFn   func()
@@ -116,7 +119,7 @@ func Init() {
 			"基础设置",
 			container.NewVScroll(
 				container.NewVBox(
-					widget.NewLabelWithStyle("基础设置（填 URL 和 API Key 即可使用）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					widget.NewLabelWithStyle("基础设置（URL、API Key 与模型选择 · 自动保存）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 					createBasicSettingForm(),
 				),
 			),
@@ -125,7 +128,7 @@ func Init() {
 			"高级设置",
 			container.NewVScroll(
 				container.NewVBox(
-					widget.NewLabelWithStyle("高级设置（模型参数、覆盖层与热键）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
+					widget.NewLabelWithStyle("高级设置（接口参数、显示与全局热键 · 自动保存）", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
 					createAdvancedSettingView(),
 				),
 			),
@@ -159,6 +162,41 @@ func (mw *MainWindow) notifyStateChanged() {
 	}
 	fyne.Do(func() {
 		for _, cb := range listeners {
+			if cb != nil {
+				cb()
+			}
+		}
+	})
+}
+
+func (mw *MainWindow) addConfigListener(cb func()) {
+	if cb == nil {
+		return
+	}
+	mw.stateMu.Lock()
+	mw.configListeners = append(mw.configListeners, cb)
+	mw.stateMu.Unlock()
+}
+
+// notifyConfigChanged 仅在配置字段变化时刷新各设置表单，并同步触发主页状态更新。
+// 这样自动监测、场景识别或上下文更新不会打断用户正在输入的表单字段。
+func (mw *MainWindow) notifyConfigChanged() {
+	mw.stateMu.Lock()
+	cfgListeners := make([]func(), len(mw.configListeners))
+	copy(cfgListeners, mw.configListeners)
+	stateListeners := make([]func(), len(mw.stateListeners))
+	copy(stateListeners, mw.stateListeners)
+	mw.stateMu.Unlock()
+	if len(cfgListeners) == 0 && len(stateListeners) == 0 {
+		return
+	}
+	fyne.Do(func() {
+		for _, cb := range cfgListeners {
+			if cb != nil {
+				cb()
+			}
+		}
+		for _, cb := range stateListeners {
 			if cb != nil {
 				cb()
 			}

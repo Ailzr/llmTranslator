@@ -4,4 +4,7 @@ package ui
 
 import "golang.design/x/hotkey"
 
-var altModifier = hotkey.ModOption
+var (
+	altModifier = hotkey.ModOption
+	winModifier = hotkey.ModCmd
+)
