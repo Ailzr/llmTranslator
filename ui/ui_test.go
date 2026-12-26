@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"llmTranslator/configs"
+	"llmTranslator/pkg/llm"
 	"llmTranslator/utils"
 	"testing"
 
@@ -186,5 +187,15 @@ func TestHistorySanitizationAndBackoff(t *testing.T) {
 
 	if autoWatchBackoff(0) != 0 || autoWatchBackoff(1).Seconds() != 2 || autoWatchBackoff(2).Seconds() != 4 || autoWatchBackoff(5).Seconds() != 15 {
 		t.Fatalf("unexpected backoff schedule")
+	}
+}
+
+func TestRemapRegionBoxes(t *testing.T) {
+	full := image.Rect(0, 0, 1000, 1000)
+	content := image.Rect(0, 0, 500, 1000)
+	in := []llm.RegionBlock{{Box: [4]int{200, 100, 600, 500}, Text: "hi"}}
+	out := remapRegionBoxes(in, content, full)
+	if out[0].Box != [4]int{100, 100, 300, 500} {
+		t.Fatalf("unexpected remapped box: %v", out[0].Box)
 	}
 }

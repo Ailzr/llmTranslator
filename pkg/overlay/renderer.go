@@ -346,8 +346,9 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		}
 
 		// 智能收紧到文字实际墨迹并剔除漫画分镜框线；使用主色histogram避免踩边取错底色。
-		rect, sampled, isLight := RefineBubbleRect(src, rawRect)
-		if rect.Empty() {
+		rect, sampled, isLight, hasInk := RefineBubbleRect(src, rawRect)
+		if rect.Empty() || (src != nil && !hasInk) {
+			// 模型在纯空白留白区幻觉出的“幽灵框”不含任何原文墨迹，直接跳过以免悬浮遮挡留白。
 			continue
 		}
 
@@ -481,11 +482,11 @@ func (r *Renderer) fitVerticalTextInBox(text string, boxW, boxH, minSize, maxSiz
 	)
 	for size := maxSize; size >= minSize; size-- {
 		face := r.fonts.FaceForSize(size, fontPath)
-		stepY := int(math.Round(float64(size) * 1.12))
+		stepY := int(math.Round(float64(size) * 1.05))
 		if stepY < size+1 {
 			stepY = size + 1
 		}
-		colW := int(math.Round(float64(size) * 1.22))
+		colW := int(math.Round(float64(size) * 1.15))
 		if colW < size+2 {
 			colW = size + 2
 		}

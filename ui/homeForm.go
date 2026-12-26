@@ -13,7 +13,6 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -50,55 +49,94 @@ func formatCaptureTargetSummary() string {
 	return fmt.Sprintf("未绑定（可在下方选窗口，或按 %s 准星选窗/框选）", configs.Setting.HotKey.Capture)
 }
 
+type autoRefreshSelect struct {
+	widget.Select
+	onBeforeOpen func()
+}
+
+func newAutoRefreshSelect(onBeforeOpen func(), onChanged func(string)) *autoRefreshSelect {
+	s := &autoRefreshSelect{onBeforeOpen: onBeforeOpen}
+	s.OnChanged = onChanged
+	s.ExtendBaseWidget(s)
+	return s
+}
+
+func (s *autoRefreshSelect) Tapped(pe *fyne.PointEvent) {
+	if s.onBeforeOpen != nil {
+		s.onBeforeOpen()
+	}
+	s.Select.Tapped(pe)
+}
+
 func createHomeForm() *widget.Form {
 	statusLabel := widget.NewLabel("")
 	statusLabel.Wrapping = fyne.TextWrapWord
 
 	connStatus := canvas.NewText("", theme.Color(theme.ColorNameForeground))
 
-	var cachedWindows []utils.WindowInfo
-	windowSelect := widget.NewSelect(nil, nil)
-	windowSelect.PlaceHolder = "点击刷新获取当前窗口列表"
+	var (
+		cachedWindows        []utils.WindowInfo
+		updatingWindowSelect bool
+		windowSelect         *autoRefreshSelect
+	)
 
 	refreshWindows := func() {
+		updatingWindowSelect = true
+		defer func() { updatingWindowSelect = false }()
+
 		list, err := utils.ListCapturableWindows()
 		if err != nil {
 			cachedWindows = nil
 			windowSelect.Options = nil
 			windowSelect.PlaceHolder = err.Error()
+			windowSelect.ClearSelected()
 			windowSelect.Refresh()
 			return
 		}
 		cachedWindows = list
 		labels := make([]string, len(list))
+		selectedLabel := ""
+		boundHandle := mw.boundHWND.Load()
 		for i, w := range list {
 			labels[i] = fmt.Sprintf("%d. %s", i+1, w.DisplayLabel())
+			if boundHandle != 0 && w.Handle == boundHandle {
+				selectedLabel = labels[i]
+			}
 		}
 		windowSelect.Options = labels
 		if len(labels) == 0 {
 			windowSelect.PlaceHolder = "未检测到可捕捉窗口"
 		} else {
-			windowSelect.PlaceHolder = fmt.Sprintf("请选择窗口（共 %d 个）", len(labels))
+			windowSelect.PlaceHolder = "点开选择窗口（选中即绑定）"
 		}
-		windowSelect.ClearSelected()
+		if selectedLabel != "" {
+			windowSelect.SetSelected(selectedLabel)
+		} else {
+			windowSelect.ClearSelected()
+		}
 		windowSelect.Refresh()
 	}
 
-	bindSelectedBtn := widget.NewButton("绑定选中窗口", func() {
+	windowSelect = newAutoRefreshSelect(refreshWindows, func(_ string) {
+		if updatingWindowSelect {
+			return
+		}
 		idx := windowSelect.SelectedIndex()
 		if idx < 0 || idx >= len(cachedWindows) {
-			dialog.ShowInformation("提示", "请先刷新并在下拉框中选择一个目标窗口", mw.Window)
 			return
 		}
 		mw.BindWindowTarget(cachedWindows[idx])
 	})
+	windowSelect.PlaceHolder = "点开选择窗口（选中即绑定）"
 
-	refreshWinBtn := widget.NewButton("刷新", refreshWindows)
 	pickBtn := widget.NewButton("准星选窗 / 框选", func() {
 		mw.CaptureAndSaveSelection()
 	})
 	clearBindBtn := widget.NewButton("清除绑定", func() {
 		mw.ClearCaptureTarget()
+		updatingWindowSelect = true
+		windowSelect.ClearSelected()
+		updatingWindowSelect = false
 	})
 
 	refreshStatus := func() {
@@ -118,6 +156,11 @@ func createHomeForm() *widget.Form {
 		watchDesc := "关闭"
 		if mw.autoWatchActive.Load() {
 			watchDesc = "运行中"
+		}
+		if configs.Setting.Capture.Mode != configs.CaptureModeWindow && windowSelect.Selected != "" {
+			updatingWindowSelect = true
+			windowSelect.ClearSelected()
+			updatingWindowSelect = false
 		}
 		statusLabel.SetText(fmt.Sprintf(
 			"当前接口：%s\n显示模式：%s\n覆盖层状态：%s\n捕捉目标：%s\n自动监测：%s | 上下文记忆：%d 轮",
@@ -232,8 +275,8 @@ func createHomeForm() *widget.Form {
 	return &widget.Form{
 		Items: []*widget.FormItem{
 			{Text: "运行状态", Widget: statusLabel},
-			{Text: "窗口捕捉源", Widget: container.NewBorder(nil, nil, nil, refreshWinBtn, windowSelect)},
-			{Text: "绑定操作", Widget: container.NewGridWithColumns(3, bindSelectedBtn, pickBtn, clearBindBtn)},
+			{Text: "窗口捕捉源", Widget: windowSelect},
+			{Text: "其他方式", Widget: container.NewGridWithColumns(2, pickBtn, clearBindBtn)},
 			{Text: "快捷控制", Widget: container.NewGridWithColumns(2, watchBtn, overlayBtn)},
 			{Text: "连接与记忆", Widget: container.NewGridWithColumns(2, testBtn, clearHistoryBtn)},
 			{Text: "连接状态", Widget: connStatus},

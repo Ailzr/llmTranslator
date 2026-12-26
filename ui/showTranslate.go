@@ -447,7 +447,16 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		}
 	}()
 
-	imgBytes, mime, imgW, imgH, err := utils.PrepareImageForLLM(img, configs.Setting.LLM.MaxImageEdge)
+	fullBounds := img.Bounds()
+	contentRect := utils.FindContentBounds(img)
+	sendImg := image.Image(img)
+	if !contentRect.Empty() && contentRect != fullBounds {
+		sendImg = img.SubImage(contentRect)
+	} else {
+		contentRect = fullBounds
+	}
+
+	imgBytes, mime, imgW, imgH, err := utils.PrepareImageForLLM(sendImg, configs.Setting.LLM.MaxImageEdge)
 	if err != nil {
 		haltLoading()
 		logHelper.Error("图像编码失败: %v", err)
@@ -473,6 +482,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			return false
 		}
 		if len(blocks) > 0 {
+			blocks = remapRegionBoxes(blocks, contentRect, fullBounds)
 			overlayImg := mw.Renderer.RenderInPlaceBlocks(rect.Dx(), rect.Dy(), img, blocks, opts)
 			if overlayImg != nil {
 				if err := mw.Overlay.Show(rect, overlayImg); err != nil {
@@ -659,6 +669,39 @@ func isSameFrame(d utils.FrameDiffMetrics) bool {
 	return d.MAD < 1.2 && d.ChangedRatio < 0.006
 }
 
+func remapRegionBoxes(blocks []llm.RegionBlock, contentRect, fullBounds image.Rectangle) []llm.RegionBlock {
+	if len(blocks) == 0 || contentRect.Empty() || fullBounds.Empty() || contentRect == fullBounds {
+		return blocks
+	}
+	fw := float64(fullBounds.Dx())
+	fh := float64(fullBounds.Dy())
+	cw := float64(contentRect.Dx())
+	ch := float64(contentRect.Dy())
+	ox := float64(contentRect.Min.X - fullBounds.Min.X)
+	oy := float64(contentRect.Min.Y - fullBounds.Min.Y)
+
+	out := make([]llm.RegionBlock, len(blocks))
+	for i, b := range blocks {
+		nb := b
+		x1 := int(((ox + float64(b.Box[0])*cw/1000.0) * 1000.0 / fw) + 0.5)
+		y1 := int(((oy + float64(b.Box[1])*ch/1000.0) * 1000.0 / fh) + 0.5)
+		x2 := int(((ox + float64(b.Box[2])*cw/1000.0) * 1000.0 / fw) + 0.5)
+		y2 := int(((oy + float64(b.Box[3])*ch/1000.0) * 1000.0 / fh) + 0.5)
+		clamp := func(v int) int {
+			if v < 0 {
+				return 0
+			}
+			if v > 1000 {
+				return 1000
+			}
+			return v
+		}
+		nb.Box = [4]int{clamp(x1), clamp(y1), clamp(x2), clamp(y2)}
+		out[i] = nb
+	}
+	return out
+}
+
 func shouldCancelInFlight(diff utils.FrameDiffMetrics) bool {
 	// 小幅局部抖动（如监控折线图刷新、Live2D 眨眼）不中断在途请求；真正翻页/切对话才取消。
 	return diff.MAD >= 2.0 || diff.ChangedRatio >= 0.04
@@ -732,14 +775,17 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 					translatedCurrent = false
 					continue
 				}
-				// 目标窗口已关闭或丢失：立即取消在途请求、隐藏覆盖层并停止自动监测，杜绝误扣云端 API。
+				// 目标窗口已关闭或丢失：立即取消在途请求、隐藏覆盖层、自动解除绑定并停止自动监测，杜绝误扣云端 API。
 				mw.cancelActiveTranslation()
 				if mw.Overlay != nil && mw.Overlay.IsVisible() {
 					mw.Overlay.Hide()
 				}
-				logHelper.WriteInfo("绑定窗口已关闭，已自动停止自动监测: %v", err)
+				if isWindow {
+					mw.ClearCaptureTarget()
+				}
+				logHelper.WriteInfo("绑定窗口已关闭，已自动解除绑定并停止监测: %v", err)
 				fyne.Do(func() {
-					mw.App.SendNotification(fyne.NewNotification("自动监测已停止", "目标窗口已关闭，已自动停止监测以防误耗 API"))
+					mw.App.SendNotification(fyne.NewNotification("已自动解除绑定", "目标窗口已关闭，已停止监测并清除绑定"))
 				})
 				return
 			}

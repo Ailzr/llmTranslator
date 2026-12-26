@@ -66,6 +66,9 @@ func TestRendererOutputs(t *testing.T) {
 
 	src := image.NewRGBA(image.Rect(0, 0, 400, 300))
 	draw.Draw(src, src.Bounds(), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	// Add simulated dark Japanese text strokes inside bubble [180..224, 30..210]
+	draw.Draw(src, image.Rect(194, 55, 200, 175), image.NewUniform(color.RGBA{R: 15, G: 15, B: 15, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(src, image.Rect(206, 65, 212, 165), image.NewUniform(color.RGBA{R: 15, G: 15, B: 15, A: 255}), image.Point{}, draw.Src)
 
 	hud := r.RenderSubtitleHUD(400, 140, src, "Hello world subtitle test", opts)
 	if hud == nil || hud.RGBAAt(200, 70).A == 0 {
@@ -73,9 +76,10 @@ func TestRendererOutputs(t *testing.T) {
 	}
 
 	// Narrow vertical manga bubble must strictly stay inside its detected box (no horizontal spillover!).
-	// Box: x1=450/1000*400=180, x2=560/1000*400=224 -> padded 1px => [179..225]
+	// Phantom box placed on blank right margin [750..900, 100..500] must be skipped cleanly.
 	blocks := []llm.RegionBlock{
 		{Box: [4]int{450, 100, 560, 700}, Text: "你好呀，这是一段竖排漫画气泡台词！"},
+		{Box: [4]int{750, 100, 900, 500}, Text: "幽灵框不应该画出来"},
 	}
 	replaced := r.RenderInPlaceBlocks(400, 300, src, blocks, opts)
 	if replaced == nil {
@@ -89,6 +93,9 @@ func TestRendererOutputs(t *testing.T) {
 	}
 	if replaced.RGBAAt(170, 120).A != 0 || replaced.RGBAAt(235, 120).A != 0 {
 		t.Fatalf("expected narrow vertical bubble NOT to overflow horizontally onto neighboring art")
+	}
+	if replaced.RGBAAt(330, 90).A != 0 {
+		t.Fatalf("expected zero-ink phantom box on blank margin to be skipped")
 	}
 
 	if !shouldRenderVertical(image.Rect(0, 0, 44, 180), "你好世界啊") {
@@ -115,7 +122,10 @@ func TestRefineBubbleRect(t *testing.T) {
 	draw.Draw(comic, image.Rect(64, 52, 71, 102), image.NewUniform(color.RGBA{R: 10, G: 10, B: 10, A: 255}), image.Point{}, draw.Src)
 
 	raw := image.Rect(10, 8, 110, 152)
-	refined, bg, isLight := RefineBubbleRect(comic, raw)
+	refined, bg, isLight, hasInk := RefineBubbleRect(comic, raw)
+	if !hasInk {
+		t.Fatalf("expected comic bubble to report hasInk=true")
+	}
 	if !isLight || bg.R < 245 {
 		t.Fatalf("expected white dominant bubble color, got bg=%+v isLight=%v", bg, isLight)
 	}
@@ -126,13 +136,23 @@ func TestRefineBubbleRect(t *testing.T) {
 		t.Fatalf("refined rect %v must never expand outside raw rect %v", refined, raw)
 	}
 
+	// Blank solid region must report hasInk=false (phantom box rejection)
+	blank := image.NewRGBA(image.Rect(0, 0, 100, 100))
+	draw.Draw(blank, blank.Bounds(), image.NewUniform(color.RGBA{R: 240, G: 240, B: 240, A: 255}), image.Point{}, draw.Src)
+	if _, _, _, bInk := RefineBubbleRect(blank, image.Rect(10, 10, 90, 90)); bInk {
+		t.Fatalf("expected blank region to report hasInk=false")
+	}
+
 	// Dark game dialogue box with light border and white text
 	game := image.NewRGBA(image.Rect(0, 0, 200, 100))
 	draw.Draw(game, game.Bounds(), image.NewUniform(color.RGBA{R: 22, G: 26, B: 36, A: 255}), image.Point{}, draw.Src)
 	draw.Draw(game, image.Rect(0, 10, 200, 13), image.NewUniform(color.RGBA{R: 220, G: 210, B: 160, A: 255}), image.Point{}, draw.Src)
 	draw.Draw(game, image.Rect(40, 38, 120, 62), image.NewUniform(color.RGBA{R: 248, G: 250, B: 252, A: 255}), image.Point{}, draw.Src)
 
-	gRefined, gBG, gLight := RefineBubbleRect(game, image.Rect(5, 5, 195, 95))
+	gRefined, gBG, gLight, gInk := RefineBubbleRect(game, image.Rect(5, 5, 195, 95))
+	if !gInk {
+		t.Fatalf("expected game dialogue box to report hasInk=true")
+	}
 	if gLight || gBG.R > 40 {
 		t.Fatalf("expected dark game box background, got bg=%+v isLight=%v", gBG, gLight)
 	}

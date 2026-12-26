@@ -13,23 +13,23 @@ type rgbAccum struct {
 // RefineBubbleRect 分析 VLM 给出的粗略框内像素：
 // 1. 通过主色直方图提取气泡/对话框内部真实底色（避免外框 2px 采样误踩黑边或灰底）；
 // 2. 剔除边缘空白与贯通边框线，将框体收紧贴合到实际文字墨迹（绝不超出 rawRect）；
-// 返回收紧后的矩形、主底色及是否为浅色背景。
-func RefineBubbleRect(src *image.RGBA, rawRect image.Rectangle) (image.Rectangle, color.NRGBA, bool) {
+// 返回收紧后的矩形、主底色、是否为浅色背景，以及框内是否确实存在非背景文字墨迹。
+func RefineBubbleRect(src *image.RGBA, rawRect image.Rectangle) (image.Rectangle, color.NRGBA, bool, bool) {
 	if src == nil || src.Bounds().Empty() {
-		return rawRect, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
+		return rawRect, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false, true
 	}
 	clamped := rawRect.Intersect(src.Bounds())
 	if clamped.Empty() {
-		return image.Rectangle{}, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false
+		return image.Rectangle{}, color.NRGBA{R: 20, G: 22, B: 28, A: 255}, false, false
 	}
 	if clamped.Dx() < 12 || clamped.Dy() < 12 {
 		col, isLight := SampleRegionBackground(src, clamped)
-		return clamped, col, isLight
+		return clamped, col, isLight, true
 	}
 
 	bgCol, isLight := dominantInteriorColor(src, clamped)
-	trimmed := trimRectToInk(src, clamped, bgCol)
-	return trimmed, bgCol, isLight
+	trimmed, hasInk := trimRectToInk(src, clamped, bgCol)
+	return trimmed, bgCol, isLight, hasInk
 }
 
 func dominantInteriorColor(src *image.RGBA, rect image.Rectangle) (color.NRGBA, bool) {
@@ -95,7 +95,7 @@ func maxChannelDist(r, g, b uint8, bg color.NRGBA) int {
 	return max(dr, dg, db)
 }
 
-func trimRectToInk(src *image.RGBA, rect image.Rectangle, bg color.NRGBA) image.Rectangle {
+func trimRectToInk(src *image.RGBA, rect image.Rectangle, bg color.NRGBA) (image.Rectangle, bool) {
 	const inkThresh = 48
 	w, h := rect.Dx(), rect.Dy()
 
@@ -150,7 +150,7 @@ func trimRectToInk(src *image.RGBA, rect image.Rectangle, bg color.NRGBA) image.
 		y2--
 	}
 	if y1 >= y2 {
-		return rect
+		return rect, false
 	}
 
 	x1 := rect.Min.X
@@ -162,7 +162,7 @@ func trimRectToInk(src *image.RGBA, rect image.Rectangle, bg color.NRGBA) image.
 		x2--
 	}
 	if x1 >= x2 {
-		return rect
+		return rect, false
 	}
 
 	// 再在剥离外框后的区域内收紧空余白边（此步不把竖线笔画当成边框）。
@@ -182,7 +182,7 @@ func trimRectToInk(src *image.RGBA, rect image.Rectangle, bg color.NRGBA) image.
 	const pad = 5
 	refined := image.Rect(x1-pad, y1-pad, x2+1+pad, y2+1+pad).Intersect(rect)
 	if refined.Dx() < 12 || refined.Dy() < 12 {
-		return rect
+		return rect, false
 	}
-	return refined
+	return refined, true
 }

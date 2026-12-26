@@ -126,3 +126,92 @@ func ComputeFrameDiff(a, b [FrameSigEdge * FrameSigEdge]uint8) FrameDiffMetrics 
 func FrameDiffMAD(a, b [FrameSigEdge * FrameSigEdge]uint8) float64 {
 	return ComputeFrameDiff(a, b).MAD
 }
+
+// FindContentBounds 自动检测并裁掉四周面积显著（>=10%）的纯色空白边缘（如宽屏浏览器的灰白留白）。
+// 返回相对于 img.Bounds() 的有效内容矩形；若无可裁剪留白则返回原 bounds。
+func FindContentBounds(img *image.RGBA) image.Rectangle {
+	if img == nil || img.Bounds().Empty() {
+		return image.Rectangle{}
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 160 || h < 160 {
+		return b
+	}
+
+	stepX := max(1, w/64)
+	stepY := max(1, h/64)
+
+	pixelAt := func(x, y int) (int, int, int) {
+		i := (y-img.Rect.Min.Y)*img.Stride + (x-img.Rect.Min.X)*4
+		return int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+	}
+
+	isMarginRow := func(y, r0, g0, b0 int) bool {
+		row := (y - img.Rect.Min.Y) * img.Stride
+		for x := b.Min.X; x < b.Max.X; x += stepX {
+			i := row + (x-img.Rect.Min.X)*4
+			if absInt(int(img.Pix[i])-r0) > 16 || absInt(int(img.Pix[i+1])-g0) > 16 || absInt(int(img.Pix[i+2])-b0) > 16 {
+				return false
+			}
+		}
+		return true
+	}
+
+	isMarginCol := func(x, yMin, yMax, r0, g0, b0 int) bool {
+		colOff := (x - img.Rect.Min.X) * 4
+		for y := yMin; y < yMax; y += stepY {
+			i := (y-img.Rect.Min.Y)*img.Stride + colOff
+			if absInt(int(img.Pix[i])-r0) > 16 || absInt(int(img.Pix[i+1])-g0) > 16 || absInt(int(img.Pix[i+2])-b0) > 16 {
+				return false
+			}
+		}
+		return true
+	}
+
+	topR, topG, topB := pixelAt(b.Min.X, b.Min.Y)
+	y1 := b.Min.Y
+	for y1 < b.Max.Y && isMarginRow(y1, topR, topG, topB) {
+		y1++
+	}
+	botR, botG, botB := pixelAt(b.Min.X, b.Max.Y-1)
+	y2 := b.Max.Y - 1
+	for y2 > y1 && isMarginRow(y2, botR, botG, botB) {
+		y2--
+	}
+	if y2-y1 < 120 {
+		return b
+	}
+
+	leftR, leftG, leftB := pixelAt(b.Min.X, y1)
+	x1 := b.Min.X
+	for x1 < b.Max.X && isMarginCol(x1, y1, y2+1, leftR, leftG, leftB) {
+		x1++
+	}
+	rightR, rightG, rightB := pixelAt(b.Max.X-1, y1)
+	x2 := b.Max.X - 1
+	for x2 > x1 && isMarginCol(x2, y1, y2+1, rightR, rightG, rightB) {
+		x2--
+	}
+	if x2-x1 < 120 {
+		return b
+	}
+
+	const pad = 8
+	cropped := image.Rect(x1-pad, y1-pad, x2+1+pad, y2+1+pad).Intersect(b)
+	if cropped.Dx() < 120 || cropped.Dy() < 120 {
+		return b
+	}
+	// 仅当裁剪掉 >= 10% 面积时才启用，避免无意义的细微裁切。
+	if float64(cropped.Dx()*cropped.Dy()) > float64(w*h)*0.90 {
+		return b
+	}
+	return cropped
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

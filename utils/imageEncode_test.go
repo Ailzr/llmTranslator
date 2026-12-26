@@ -59,3 +59,15 @@ func TestFrameSignatureAndDiff(t *testing.T) {
 		t.Fatalf("expected localized char change to be detected, got %+v", metrics)
 	}
 }
+
+func TestFindContentBounds(t *testing.T) {
+	// 1000x600 image where manga content is on left 550px and right 450px is blank gray margin
+	img := image.NewRGBA(image.Rect(0, 0, 1000, 600))
+	draw.Draw(img, img.Bounds(), image.NewUniform(color.RGBA{R: 230, G: 230, B: 230, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(50, 40, 550, 560), image.NewUniform(color.RGBA{R: 30, G: 30, B: 30, A: 255}), image.Point{}, draw.Src)
+
+	got := FindContentBounds(img)
+	if got.Max.X > 570 || got.Min.X < 35 || got.Min.Y < 25 || got.Max.Y > 580 {
+		t.Fatalf("expected uniform outer margins to be trimmed, got %v", got)
+	}
+}
