@@ -30,8 +30,10 @@ const (
 	gwHwndPrev       = 3
 	swpNoSize        = 0x0001
 	swpNoMove        = 0x0002
+	swpNoRedraw      = 0x0008
 	swpNoActivate    = 0x0010
 	swpShowWindow    = 0x0040
+	swpNoSendChg     = 0x0400
 	ulwAlpha         = 0x00000002
 	acSrcOver        = 0x00
 	acSrcAlpha       = 0x01
@@ -47,7 +49,7 @@ const (
 	wmAppSyncZOrder = 0x8004
 
 	timerIDZOrder = 1
-	timerZOrderMs = 250
+	timerZOrderMs = 500
 
 	eventSystemForeground    = 0x0003
 	eventSystemMoveSizeEnd   = 0x000B
@@ -436,16 +438,17 @@ func (ov *winOverlay) applyZOrder(showIfValid bool) {
 	}
 
 	insertAfter, needDemote, needMove := computeZOrderInsertAfter(ov.hwnd, anchor, winGetPrev, winIsTopmost)
+	wasVisible := ov.visible.Load()
 	if needDemote {
-		procSetWindowPos.Call(ov.hwnd, hwndNotopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		procSetWindowPos.Call(ov.hwnd, hwndNotopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoRedraw|swpNoActivate|swpNoSendChg)
 	}
 	if needMove {
-		flags := uintptr(swpNoMove | swpNoSize | swpNoActivate)
-		if showIfValid {
+		flags := uintptr(swpNoMove | swpNoSize | swpNoRedraw | swpNoActivate | swpNoSendChg)
+		if showIfValid && !wasVisible {
 			flags |= swpShowWindow
 		}
 		procSetWindowPos.Call(ov.hwnd, insertAfter, 0, 0, 0, 0, flags)
-	} else if showIfValid && !ov.visible.Load() {
+	} else if showIfValid && !wasVisible {
 		procShowWindow.Call(ov.hwnd, swShowNoActivate)
 	}
 	if showIfValid {

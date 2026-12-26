@@ -24,5 +24,9 @@ func ForegroundWindow() (WindowInfo, error) {
 }
 
 func CaptureWindowImage(_ uintptr, clientBounds image.Rectangle) (*image.RGBA, error) {
+	return CaptureWindowImageEx(0, clientBounds, false)
+}
+
+func CaptureWindowImageEx(_ uintptr, clientBounds image.Rectangle, _ bool) (*image.RGBA, error) {
 	return CaptureDisplayBounds(clientBounds)
 }

@@ -5,6 +5,7 @@ import (
 	"llmTranslator/configs"
 	"llmTranslator/pkg/detector"
 	"llmTranslator/pkg/llm"
+	"llmTranslator/pkg/overlay"
 	"llmTranslator/utils"
 	"testing"
 
@@ -235,16 +236,25 @@ func TestSetOfMarkMapping(t *testing.T) {
 }
 
 type mockOverlay struct {
-	visible bool
-	hides   int
+	visible   bool
+	hides     int
+	shows     int
+	lastRect  image.Rectangle
+	lastImage *image.RGBA
 }
 
-func (m *mockOverlay) Show(image.Rectangle, *image.RGBA) error { m.visible = true; return nil }
-func (m *mockOverlay) Hide()                                   { m.visible = false; m.hides++ }
-func (m *mockOverlay) SetAnchorWindow(uintptr)                 {}
-func (m *mockOverlay) IsVisible() bool                         { return m.visible }
-func (m *mockOverlay) IsExcludedFromCapture() bool             { return true }
-func (m *mockOverlay) Close()                                  {}
+func (m *mockOverlay) Show(r image.Rectangle, img *image.RGBA) error {
+	m.visible = true
+	m.shows++
+	m.lastRect = r
+	m.lastImage = img
+	return nil
+}
+func (m *mockOverlay) Hide()                       { m.visible = false; m.hides++ }
+func (m *mockOverlay) SetAnchorWindow(uintptr)     {}
+func (m *mockOverlay) IsVisible() bool             { return m.visible }
+func (m *mockOverlay) IsExcludedFromCapture() bool { return true }
+func (m *mockOverlay) Close()                      {}
 
 func TestStopAutoWatchHidesOverlayAndCancels(t *testing.T) {
 	ov := &mockOverlay{visible: true}
@@ -263,5 +273,34 @@ func TestStopAutoWatchHidesOverlayAndCancels(t *testing.T) {
 	}
 	if ov.visible || ov.hides != 1 {
 		t.Fatalf("expected overlay hidden immediately on stopAutoWatch, got visible=%v hides=%d", ov.visible, ov.hides)
+	}
+}
+
+func TestStatusPillDeduplication(t *testing.T) {
+	ov := &mockOverlay{}
+	w := &MainWindow{
+		Overlay:  ov,
+		Renderer: overlay.NewRenderer(),
+	}
+	rect := image.Rect(0, 0, 1920, 1080)
+	w.showStatusOnTargetColored(rect, true, "等待画面稳定...", statusDotAmber)
+	if ov.shows != 1 || ov.lastRect.Dx() >= rect.Dx()/4 {
+		t.Fatalf("expected 1 compact status pill show, got shows=%d rect=%v", ov.shows, ov.lastRect)
+	}
+	// Identical repeated call while visible must be skipped.
+	w.showStatusOnTargetColored(rect, true, "等待画面稳定...", statusDotAmber)
+	if ov.shows != 1 {
+		t.Fatalf("expected identical status pill to be deduplicated, got shows=%d", ov.shows)
+	}
+	// Different label updates immediately.
+	w.showStatusOnTargetColored(rect, true, "翻译中... 0s", statusDotBlue)
+	if ov.shows != 2 {
+		t.Fatalf("expected changed label to redraw, got shows=%d", ov.shows)
+	}
+	// After hide, the same label redraws again.
+	w.hideOverlay()
+	w.showStatusOnTargetColored(rect, true, "翻译中... 0s", statusDotBlue)
+	if ov.shows != 3 {
+		t.Fatalf("expected redraw after hideOverlay, got shows=%d", ov.shows)
 	}
 }

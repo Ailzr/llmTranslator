@@ -34,6 +34,7 @@ type MainWindow struct {
 	lastOverlayBounds    image.Rectangle
 	lastOverlayImg       *image.RGBA
 	lastOverlayAnchor    uintptr
+	lastStatusKey        string
 	lastTranslationText  string
 	history              []llm.HistoryTurn
 	frameCache           *frameTranslationCache
@@ -61,6 +62,7 @@ func Init() {
 	}
 
 	mw.App = app.New()
+	mw.App.SetIcon(resourceIconPng)
 	mw.Renderer = overlay.NewRenderer()
 	mw.frameCache = newFrameTranslationCache(defaultFrameCacheMaxEntries)
 	ov, ovErr := overlay.New()

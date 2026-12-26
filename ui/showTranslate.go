@@ -110,12 +110,35 @@ func (mw *MainWindow) showStatusOnTarget(rect image.Rectangle, useOverlay bool, 
 	mw.showStatusOnTargetColored(rect, useOverlay, label, statusDotBlue)
 }
 
+func (mw *MainWindow) hideOverlay() {
+	mw.stateMu.Lock()
+	mw.lastStatusKey = ""
+	mw.stateMu.Unlock()
+	if mw.Overlay != nil {
+		mw.Overlay.Hide()
+	}
+}
+
 func (mw *MainWindow) showStatusOnTargetColored(rect image.Rectangle, useOverlay bool, label string, dot color.NRGBA) {
 	if useOverlay {
-		if pill := mw.Renderer.RenderStatusPillColored(rect.Dx(), rect.Dy(), label, dot, mw.renderOptions()); pill != nil {
-			if err := mw.Overlay.Show(rect, pill); err != nil {
+		opts := mw.renderOptions()
+		key := fmt.Sprintf("%d,%d,%d,%d|%s|%02x%02x%02x%02x|%.2f|%s",
+			rect.Min.X, rect.Min.Y, rect.Max.X, rect.Max.Y,
+			label, dot.R, dot.G, dot.B, dot.A, opts.FontScale, opts.FontPath)
+		mw.stateMu.Lock()
+		same := mw.lastStatusKey == key
+		mw.stateMu.Unlock()
+		if same && mw.Overlay.IsVisible() {
+			return
+		}
+		if pillRect, pill := mw.Renderer.RenderStatusPillBounded(rect, label, dot, opts); pill != nil {
+			if err := mw.Overlay.Show(pillRect, pill); err != nil {
 				logHelper.Warn("显示覆盖层状态失败: %v", err)
+				return
 			}
+			mw.stateMu.Lock()
+			mw.lastStatusKey = key
+			mw.stateMu.Unlock()
 		}
 		return
 	}
@@ -228,6 +251,7 @@ func (mw *MainWindow) storeLastOverlay(bounds image.Rectangle, img *image.RGBA, 
 	mw.lastOverlayBounds = bounds
 	mw.lastOverlayImg = img
 	mw.lastOverlayAnchor = anchor
+	mw.lastStatusKey = ""
 	mw.stateMu.Unlock()
 }
 
@@ -280,7 +304,7 @@ func (mw *MainWindow) applyCachedFrame(rect image.Rectangle, img *image.RGBA, en
 	opts := mw.renderOptions()
 	if entry.IsEmpty {
 		if useOverlay {
-			mw.Overlay.Hide()
+			mw.hideOverlay()
 		}
 		return
 	}
@@ -343,7 +367,7 @@ func (mw *MainWindow) captureRegionForTranslate(rect image.Rectangle) (*image.RG
 			}
 		})
 		if mw.Overlay != nil && mw.Overlay.IsVisible() {
-			mw.Overlay.Hide()
+			mw.hideOverlay()
 		}
 		time.Sleep(180 * time.Millisecond)
 	}
@@ -404,7 +428,8 @@ func (mw *MainWindow) resolveFixedTarget(allowReconnect bool) (hwnd uintptr, cli
 
 func (mw *MainWindow) captureFixedImage(hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow, hideUI bool) (*image.RGBA, error) {
 	if isWindow && hwnd != 0 {
-		fullImg, err := utils.CaptureWindowImage(hwnd, clientBounds)
+		allowDirectBitBlt := mw.Overlay != nil && mw.Overlay.IsExcludedFromCapture()
+		fullImg, err := utils.CaptureWindowImageEx(hwnd, clientBounds, allowDirectBitBlt)
 		if err != nil {
 			return nil, err
 		}
@@ -571,7 +596,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 			} else if len(detected) == 0 {
 				if fromAutoWatch {
 					haltLoading()
-					mw.Overlay.Hide()
+					mw.hideOverlay()
 					mw.getFrameCache().Put(cacheKey, frameSig, frameW, frameH, frameCacheEntry{IsEmpty: true})
 					mw.notifyStateChanged()
 					return true
@@ -679,7 +704,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 					return true
 				}
 				if fromAutoWatch {
-					mw.Overlay.Hide()
+					mw.hideOverlay()
 				} else {
 					mw.showStatusOnTargetColored(rect, true, "未检测到有效台词", statusDotAmber)
 				}
@@ -774,7 +799,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		}
 		// 无文字：自动监测静默隐藏，手动触发显示轻量提示
 		if fromAutoWatch {
-			mw.Overlay.Hide()
+			mw.hideOverlay()
 		} else {
 			mw.showStatusOnTargetColored(rect, true, "未检测到文字", statusDotAmber)
 		}
@@ -835,7 +860,7 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 	result = strings.TrimSpace(result)
 	if result == "" {
 		if fromAutoWatch && useOverlay {
-			mw.Overlay.Hide()
+			mw.hideOverlay()
 		} else {
 			mw.showStatusOnTargetColored(rect, useOverlay, "未检测到文字", statusDotAmber)
 		}
@@ -865,7 +890,7 @@ func trimErr(err error) string {
 func (mw *MainWindow) ToggleOverlay() {
 	if mw.useNativeOverlay() {
 		if mw.Overlay.IsVisible() {
-			mw.Overlay.Hide()
+			mw.hideOverlay()
 			return
 		}
 		mw.stateMu.Lock()
@@ -906,7 +931,7 @@ func (mw *MainWindow) stopAutoWatch() {
 	// 关闭自动监测时立即取消在途请求并隐藏覆盖层，避免旧页面译文一直滞留屏幕。
 	mw.cancelActiveTranslation()
 	if mw.Overlay != nil && mw.Overlay.IsVisible() {
-		mw.Overlay.Hide()
+		mw.hideOverlay()
 	}
 	mw.notifyStateChanged()
 }
@@ -1114,7 +1139,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				if errors.Is(err, errBoundWindowHidden) {
 					mw.cancelActiveTranslation()
 					if mw.Overlay != nil && mw.Overlay.IsVisible() {
-						mw.Overlay.Hide()
+						mw.hideOverlay()
 					}
 					hasPrev = false
 					stableCount = 0
@@ -1124,7 +1149,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				// 目标窗口已关闭或丢失：立即取消在途请求、隐藏覆盖层、自动解除绑定并停止自动监测，杜绝误扣云端 API。
 				mw.cancelActiveTranslation()
 				if mw.Overlay != nil && mw.Overlay.IsVisible() {
-					mw.Overlay.Hide()
+					mw.hideOverlay()
 				}
 				if isWindow {
 					mw.ClearCaptureTarget()

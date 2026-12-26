@@ -5,6 +5,8 @@ import (
 	"image"
 	"math"
 	"strings"
+	"sync"
+	"time"
 )
 
 // WindowInfo 描述一个可捕捉的顶层窗口（物理像素坐标）。
@@ -172,4 +174,79 @@ func IsImageAllBlack(img *image.RGBA) bool {
 		}
 	}
 	return true
+}
+
+// IsRectCoveringMonitor 判断窗口矩形是否在容差（2px）内完整覆盖所在显示器（无边框全屏/独占全屏）。
+func IsRectCoveringMonitor(winBounds, monBounds image.Rectangle) bool {
+	if winBounds.Empty() || monBounds.Empty() {
+		return false
+	}
+	const tol = 2
+	return winBounds.Min.X <= monBounds.Min.X+tol &&
+		winBounds.Min.Y <= monBounds.Min.Y+tol &&
+		winBounds.Max.X >= monBounds.Max.X-tol &&
+		winBounds.Max.Y >= monBounds.Max.Y-tol
+}
+
+type pwFallbackEntry struct {
+	bounds     image.Rectangle
+	retryAfter time.Time
+}
+
+type printWindowFallbackTracker struct {
+	mu      sync.Mutex
+	entries map[uintptr]pwFallbackEntry
+}
+
+const (
+	pwFallbackCooldown   = 30 * time.Second
+	pwFallbackMaxEntries = 64
+)
+
+func (t *printWindowFallbackTracker) ShouldSkipPrintWindow(hwnd uintptr, bounds image.Rectangle, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.entries) == 0 {
+		return false
+	}
+	e, ok := t.entries[hwnd]
+	if !ok {
+		return false
+	}
+	if e.bounds != bounds || !now.Before(e.retryAfter) {
+		delete(t.entries, hwnd)
+		return false
+	}
+	return true
+}
+
+func (t *printWindowFallbackTracker) RecordFailure(hwnd uintptr, bounds image.Rectangle, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = make(map[uintptr]pwFallbackEntry)
+	}
+	if len(t.entries) >= pwFallbackMaxEntries {
+		for k, v := range t.entries {
+			if !now.Before(v.retryAfter) {
+				delete(t.entries, k)
+			}
+		}
+		if len(t.entries) >= pwFallbackMaxEntries {
+			for k := range t.entries {
+				delete(t.entries, k)
+				break
+			}
+		}
+	}
+	t.entries[hwnd] = pwFallbackEntry{
+		bounds:     bounds,
+		retryAfter: now.Add(pwFallbackCooldown),
+	}
+}
+
+func (t *printWindowFallbackTracker) RecordSuccess(hwnd uintptr) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.entries, hwnd)
 }

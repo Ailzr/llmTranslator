@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -19,6 +20,10 @@ import (
 const (
 	wcGwlpExStyle             = ^uintptr(19) // -20
 	wcWsExToolWindow          = 0x00000080
+	wcWsExTransparent         = 0x00000020
+	wcWsExLayered             = 0x00080000
+	wcGwHwndPrev              = 3
+	wcMonitorDefaultToNearest = 2
 	wcDwmwaCloaked            = 14
 	wcProcessQueryLimitedInfo = 0x1000
 	wcPwRenderFullContent     = 0x00000002
@@ -34,6 +39,7 @@ var (
 	procIsWindow                 = user32DLL.NewProc("IsWindow")
 	procIsWindowVisible          = user32DLL.NewProc("IsWindowVisible")
 	procIsIconic                 = user32DLL.NewProc("IsIconic")
+	procGetWindow                = user32DLL.NewProc("GetWindow")
 	procGetWindowTextW           = user32DLL.NewProc("GetWindowTextW")
 	procGetWindowTextLengthW     = user32DLL.NewProc("GetWindowTextLengthW")
 	procGetClassNameW            = user32DLL.NewProc("GetClassNameW")
@@ -44,6 +50,8 @@ var (
 	procGetWindowLongPtrW        = user32DLL.NewProc("GetWindowLongPtrW")
 	procGetForegroundWindow      = user32DLL.NewProc("GetForegroundWindow")
 	procPrintWindow              = user32DLL.NewProc("PrintWindow")
+	procMonitorFromWindow        = user32DLL.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW          = user32DLL.NewProc("GetMonitorInfoW")
 
 	procDwmGetWindowAttribute = dwmapiDLL.NewProc("DwmGetWindowAttribute")
 
@@ -56,6 +64,8 @@ var (
 	enumWinCallback uintptr
 	enumWinMu       sync.Mutex
 	enumWinResults  []WindowInfo
+
+	pwFallback printWindowFallbackTracker
 )
 
 type wcRect struct {
@@ -220,15 +230,84 @@ func ForegroundWindow() (WindowInfo, error) {
 	return info, nil
 }
 
+type wcMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor wcRect
+	RcWork    wcRect
+	DwFlags   uint32
+}
+
+func isFullscreenAndUnobstructed(hwnd uintptr, clientBounds image.Rectangle) bool {
+	if hwnd == 0 || clientBounds.Empty() || procMonitorFromWindow.Find() != nil || procGetMonitorInfoW.Find() != nil {
+		return false
+	}
+	var wr wcRect
+	if r, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr))); r == 0 {
+		return false
+	}
+	winBounds := image.Rect(int(wr.Left), int(wr.Top), int(wr.Right), int(wr.Bottom))
+	hMon, _, _ := procMonitorFromWindow.Call(hwnd, wcMonitorDefaultToNearest)
+	if hMon == 0 {
+		return false
+	}
+	mi := wcMonitorInfo{CbSize: uint32(unsafe.Sizeof(wcMonitorInfo{}))}
+	if r, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return false
+	}
+	monBounds := image.Rect(int(mi.RcMonitor.Left), int(mi.RcMonitor.Top), int(mi.RcMonitor.Right), int(mi.RcMonitor.Bottom))
+	if !IsRectCoveringMonitor(winBounds, monBounds) {
+		return false
+	}
+
+	selfPID := uint32(os.Getpid())
+	cand, _, _ := procGetWindow.Call(hwnd, wcGwHwndPrev)
+	for i := 0; i < 256 && cand != 0; i++ {
+		if r, _, _ := procIsWindowVisible.Call(cand); r != 0 {
+			if r2, _, _ := procIsIconic.Call(cand); r2 == 0 && !isWindowCloaked(cand) {
+				var pid uint32
+				procGetWindowThreadProcessId.Call(cand, uintptr(unsafe.Pointer(&pid)))
+				exStyle, _, _ := procGetWindowLongPtrW.Call(cand, wcGwlpExStyle)
+				isClickThroughLayer := (exStyle & (wcWsExTransparent | wcWsExLayered)) == (wcWsExTransparent | wcWsExLayered)
+				if pid != selfPID && !isClickThroughLayer {
+					var cr wcRect
+					if r3, _, _ := procGetWindowRect.Call(cand, uintptr(unsafe.Pointer(&cr))); r3 != 0 {
+						inter := image.Rect(int(cr.Left), int(cr.Top), int(cr.Right), int(cr.Bottom)).Intersect(clientBounds)
+						if inter.Dx() >= 16 && inter.Dy() >= 16 {
+							return false
+						}
+					}
+				}
+			}
+		}
+		cand, _, _ = procGetWindow.Call(cand, wcGwHwndPrev)
+	}
+	return true
+}
+
 // CaptureWindowImage 优先使用 PrintWindow(PW_RENDERFULLCONTENT) 后台抓取指定窗口客户区，
 // 可绕过部分遮挡与自身覆盖层；若失败或返回纯黑帧（常见于硬件独占游戏），自动回退到桌面 BitBlt。
 func CaptureWindowImage(hwnd uintptr, clientBounds image.Rectangle) (*image.RGBA, error) {
+	return CaptureWindowImageEx(hwnd, clientBounds, false)
+}
+
+// CaptureWindowImageEx 在 allowDirectBitBlt 为 true（覆盖层已通过 WDA_EXCLUDEFROMCAPTURE 排除截屏）时：
+// - 若目标窗口为无遮挡全屏/无边框全屏游戏，直接走桌面 BitBlt，避免 PrintWindow 触发 DWM/交换链闪烁；
+// - 若某 HWND 的 PrintWindow 曾失败或返回纯黑帧，冷却期内直接走 BitBlt，避免每 400ms 重复闪烁。
+func CaptureWindowImageEx(hwnd uintptr, clientBounds image.Rectangle, allowDirectBitBlt bool) (*image.RGBA, error) {
 	if clientBounds.Empty() {
 		return nil, errors.New("目标窗口客户区无效")
 	}
 	if hwnd != 0 {
-		if img, err := captureWithPrintWindow(hwnd, clientBounds); err == nil && !IsImageAllBlack(img) {
-			return img, nil
+		if allowDirectBitBlt && isFullscreenAndUnobstructed(hwnd, clientBounds) {
+			return captureRectPlatform(clientBounds)
+		}
+		now := time.Now()
+		if !pwFallback.ShouldSkipPrintWindow(hwnd, clientBounds, now) {
+			if img, err := captureWithPrintWindow(hwnd, clientBounds); err == nil && !IsImageAllBlack(img) {
+				pwFallback.RecordSuccess(hwnd)
+				return img, nil
+			}
+			pwFallback.RecordFailure(hwnd, clientBounds, now)
 		}
 	}
 	return captureRectPlatform(clientBounds)

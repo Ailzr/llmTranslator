@@ -240,6 +240,39 @@ func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor colo
 	return dst
 }
 
+// RenderStatusPillBounded 仅分配胶囊自身的紧凑透明画布并返回对应屏幕物理矩形，
+// 避免全屏游戏下为了展示小提示胶囊而反复上传 2K/4K 透明图层诱发 DWM 闪烁。
+func (r *Renderer) RenderStatusPillBounded(targetRect image.Rectangle, label string, dotColor color.NRGBA, opts RenderOptions) (image.Rectangle, *image.RGBA) {
+	w, h := targetRect.Dx(), targetRect.Dy()
+	if w <= 0 || h <= 0 || strings.TrimSpace(label) == "" {
+		return image.Rectangle{}, nil
+	}
+	opts = normalizeRenderOpts(opts)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	fontSize := max(14, int(math.Round(16*float64(opts.FontScale))))
+	face := r.fonts.FaceForSize(fontSize, opts.FontPath)
+	relRect, ok := computeStatusPillLayout(w, h, label, face)
+	if !ok {
+		return image.Rectangle{}, nil
+	}
+
+	const pad = 2
+	pw := relRect.Dx() + pad*2
+	ph := relRect.Dy() + pad*2
+	dst := image.NewRGBA(image.Rect(0, 0, pw, ph))
+	drawStatusPillInRect(dst, image.Rect(pad, pad, pad+relRect.Dx(), pad+relRect.Dy()), face, label, dotColor)
+	screenRect := image.Rect(
+		targetRect.Min.X+relRect.Min.X-pad,
+		targetRect.Min.Y+relRect.Min.Y-pad,
+		targetRect.Min.X+relRect.Max.X+pad,
+		targetRect.Min.Y+relRect.Max.Y+pad,
+	)
+	return screenRect, dst
+}
+
 // DrawStatusPillOn 在已有透明或已渲染译文块的画布顶部居中叠加状态提示胶囊。
 func (r *Renderer) DrawStatusPillOn(dst *image.RGBA, label string, dotColor color.NRGBA, opts RenderOptions) {
 	if dst == nil || dst.Bounds().Empty() || strings.TrimSpace(label) == "" {
@@ -253,21 +286,32 @@ func (r *Renderer) DrawStatusPillOn(dst *image.RGBA, label string, dotColor colo
 
 	fontSize := max(14, int(math.Round(16*float64(opts.FontScale))))
 	face := r.fonts.FaceForSize(fontSize, opts.FontPath)
+	rect, ok := computeStatusPillLayout(w, h, label, face)
+	if !ok {
+		return
+	}
+	drawStatusPillInRect(dst, rect, face, label, dotColor)
+}
+
+func computeStatusPillLayout(w, h int, label string, face font.Face) (image.Rectangle, bool) {
 	tw := font.MeasureString(face, label).Ceil()
 	metrics := face.Metrics()
 	ascent := metrics.Ascent.Ceil()
 	descent := metrics.Descent.Ceil()
 
-	dotSize := 10
-	dotGap := 8
-	padX, padY := 16, 8
+	const (
+		dotSize = 10
+		dotGap  = 8
+		padX    = 16
+		padY    = 8
+		margin  = 8
+	)
 	pillW := min(w-12, tw+padX*2+dotSize+dotGap)
 	pillH := min(h-12, max(dotSize+padY*2, ascent+descent+padY*2))
 	if pillW < 28 || pillH < 20 {
-		return
+		return image.Rectangle{}, false
 	}
 
-	margin := 8
 	x1 := max(margin, (w-pillW)/2)
 	x2 := min(w-margin, x1+pillW)
 	y1 := clampInt(h/12, 16, 110)
@@ -275,17 +319,25 @@ func (r *Renderer) DrawStatusPillOn(dst *image.RGBA, label string, dotColor colo
 		y1 = max(margin, (h-pillH)/2)
 	}
 	y2 := min(h-margin, y1+pillH)
-	rect := image.Rect(x1, y1, x2, y2)
+	return image.Rect(x1, y1, x2, y2), true
+}
 
+func drawStatusPillInRect(dst *image.RGBA, rect image.Rectangle, face font.Face, label string, dotColor color.NRGBA) {
+	const (
+		dotSize = 10
+		dotGap  = 8
+		padX    = 16
+	)
+	pillH := rect.Dy()
 	bg := color.NRGBA{R: 15, G: 18, B: 26, A: 235}
 	fillRoundedRect(dst, rect, float64(pillH)/2.0, bg)
 	strokeRoundedRect(dst, rect, float64(pillH)/2.0, 1.2, color.NRGBA{R: 255, G: 255, B: 255, A: 72})
 
-	dotX := x1 + padX
-	dotY := y1 + (rect.Dy()-dotSize)/2
+	dotX := rect.Min.X + padX
+	dotY := rect.Min.Y + (rect.Dy()-dotSize)/2
 	fillRoundedRect(dst, image.Rect(dotX, dotY, dotX+dotSize, dotY+dotSize), float64(dotSize)/2.0, dotColor)
 
-	textRect := image.Rect(dotX+dotSize+dotGap, y1, x2-padX, y2)
+	textRect := image.Rect(dotX+dotSize+dotGap, rect.Min.Y, rect.Max.X-padX, rect.Max.Y)
 	textCol := color.NRGBA{R: 248, G: 250, B: 252, A: 255}
 	drawSingleLineCentered(dst, textRect, face, label, textCol)
 }

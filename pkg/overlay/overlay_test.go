@@ -345,3 +345,23 @@ func TestRenderFreeTextStyles(t *testing.T) {
 		t.Fatalf("expected non-free bubble to remain opaque even in skip mode, got alpha=%d", a)
 	}
 }
+
+func TestRenderStatusPillBounded(t *testing.T) {
+	r := NewRenderer()
+	target := image.Rect(100, 50, 2660, 1490) // 2560x1440 monitor offset
+	pillRect, pillImg := r.RenderStatusPillBounded(target, "等待画面稳定...", color.NRGBA{R: 251, G: 191, B: 36, A: 255}, RenderOptions{})
+	if pillImg == nil || pillRect.Empty() {
+		t.Fatalf("expected non-empty bounded status pill")
+	}
+	if pillRect.Dx() >= target.Dx()/4 || pillRect.Dy() >= target.Dy()/8 {
+		t.Fatalf("expected compact pill bounds, got %v inside %v", pillRect, target)
+	}
+	if pillRect.Dx() != pillImg.Bounds().Dx() || pillRect.Dy() != pillImg.Bounds().Dy() {
+		t.Fatalf("rect/image size mismatch: rect=%v img=%v", pillRect, pillImg.Bounds())
+	}
+	// Horizontally centered inside targetRect.
+	centerDiff := (pillRect.Min.X + pillRect.Max.X) - (target.Min.X + target.Max.X)
+	if centerDiff < -2 || centerDiff > 2 {
+		t.Fatalf("expected horizontally centered pill, centerDiff=%d rect=%v target=%v", centerDiff, pillRect, target)
+	}
+}

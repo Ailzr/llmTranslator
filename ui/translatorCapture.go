@@ -238,7 +238,7 @@ func (mw *MainWindow) PickCaptureTarget(restoreMain bool, onPicked func(res capt
 		}
 	})
 	if mw.Overlay != nil && mw.Overlay.IsVisible() {
-		mw.Overlay.Hide()
+		mw.hideOverlay()
 	}
 
 	restore := func() {

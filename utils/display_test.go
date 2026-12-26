@@ -3,6 +3,7 @@ package utils
 import (
 	"image"
 	"testing"
+	"time"
 )
 
 func TestSelectDisplayBounds(t *testing.T) {
@@ -112,5 +113,41 @@ func TestToRGBANormalizesSubImageOrigin(t *testing.T) {
 	c := norm.RGBAAt(50, 50)
 	if c.R != 200 || c.G != 100 || c.B != 50 || c.A != 255 {
 		t.Fatalf("unexpected pixel at (50,50): %+v", c)
+	}
+}
+
+func TestIsRectCoveringMonitorAndPWFallback(t *testing.T) {
+	mon := image.Rect(0, 0, 2560, 1440)
+	if !IsRectCoveringMonitor(mon, mon) {
+		t.Fatalf("expected exact monitor rect to count as fullscreen")
+	}
+	if !IsRectCoveringMonitor(image.Rect(-1, 0, 2559, 1440), mon) {
+		t.Fatalf("expected 1px tolerance rect to count as fullscreen")
+	}
+	if IsRectCoveringMonitor(image.Rect(0, 0, 2560, 1400), mon) {
+		t.Fatalf("expected maximized window with taskbar gap NOT to count as fullscreen")
+	}
+
+	var tr printWindowFallbackTracker
+	now := time.Now()
+	hwnd := uintptr(0x1234)
+	if tr.ShouldSkipPrintWindow(hwnd, mon, now) {
+		t.Fatalf("unexpected skip before any failure")
+	}
+	tr.RecordFailure(hwnd, mon, now)
+	if !tr.ShouldSkipPrintWindow(hwnd, mon, now.Add(5*time.Second)) {
+		t.Fatalf("expected cooldown skip within 30s for same bounds")
+	}
+	if tr.ShouldSkipPrintWindow(hwnd, image.Rect(0, 0, 1280, 720), now.Add(5*time.Second)) {
+		t.Fatalf("expected bounds change to re-probe PrintWindow")
+	}
+	tr.RecordFailure(hwnd, mon, now)
+	if tr.ShouldSkipPrintWindow(hwnd, mon, now.Add(pwFallbackCooldown+time.Second)) {
+		t.Fatalf("expected cooldown expiry after 30s")
+	}
+	tr.RecordFailure(hwnd, mon, now)
+	tr.RecordSuccess(hwnd)
+	if tr.ShouldSkipPrintWindow(hwnd, mon, now.Add(time.Second)) {
+		t.Fatalf("expected RecordSuccess to clear fallback entry")
 	}
 }
