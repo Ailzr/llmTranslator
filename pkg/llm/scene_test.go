@@ -9,13 +9,13 @@ func TestParseSceneResult(t *testing.T) {
 		t.Fatalf("unexpected game scene result: ok=%v res=%+v", ok, res)
 	}
 
-	mangaRaw := `{"scene":"manga","focus_box":[100,200,900,800],"reason":"comic reader"}`
+	mangaRaw := `{"scene":"manga","focus_box":[100,90,900,990],"reason":"chrome comic reader"}`
 	mres, ok := ParseSceneResult(mangaRaw, 1200, 1600)
-	if !ok || mres.Scene != "manga" || mres.HasFocus {
-		t.Fatalf("expected manga scene without focus box, got ok=%v res=%+v", ok, mres)
+	if !ok || mres.Scene != "manga" || !mres.HasFocus || mres.FocusBox != [4]int{100, 90, 900, 990} {
+		t.Fatalf("expected manga scene with focus box excluding browser chrome, got ok=%v res=%+v", ok, mres)
 	}
 
-	// Almost full-screen box should be discarded as non-informative.
+	// Almost full-screen box (>=96%) should be discarded as non-informative.
 	fullBoxRaw := `{"scene":"game","focus_box":[0,0,1000,980]}`
 	fres, ok := ParseSceneResult(fullBoxRaw, 1280, 720)
 	if !ok || fres.Scene != "game" || fres.HasFocus {

@@ -151,3 +151,41 @@ func TestIsRectCoveringMonitorAndPWFallback(t *testing.T) {
 		t.Fatalf("expected RecordSuccess to clear fallback entry")
 	}
 }
+
+func TestBrowserInternalTabDetection(t *testing.T) {
+	if !IsBrowserProcess("chrome.exe") || !IsBrowserProcess("msedge.exe") || !IsBrowserProcess("firefox.exe") {
+		t.Fatalf("expected common browsers to be recognized")
+	}
+	if IsBrowserProcess("eldenring.exe") || IsBrowserProcess("notepad.exe") {
+		t.Fatalf("expected non-browser processes NOT to be recognized")
+	}
+
+	internalTitles := []string{
+		"下载内容 - Google Chrome",
+		"Downloads - Google Chrome",
+		"ダウンロード - Google Chrome",
+		"新标签页 - Google Chrome",
+		"New Tab - Microsoft\u200b Edge",
+		"历史记录 - Microsoft Edge",
+		"设置 - Google Chrome",
+		"扩展程序 - Google Chrome",
+		"chrome://downloads - Google Chrome",
+		"about:blank - Mozilla Firefox",
+	}
+	for _, title := range internalTitles {
+		if !IsBrowserInternalTabTitle(title) {
+			t.Fatalf("expected internal browser tab title %q to be detected", title)
+		}
+	}
+
+	normalTitles := []string{
+		"[第2話] ワンパンマン - ＯＮＥ/村田雄介 | となりのヤングジャンプ - Google Chrome",
+		"葬送のフリーレン - 少年サンデー - Microsoft Edge",
+		"Manga Reader — Mozilla Firefox",
+	}
+	for _, title := range normalTitles {
+		if IsBrowserInternalTabTitle(title) {
+			t.Fatalf("expected normal comic tab title %q NOT to be treated as internal page", title)
+		}
+	}
+}

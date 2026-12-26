@@ -250,3 +250,72 @@ func (t *printWindowFallbackTracker) RecordSuccess(hwnd uintptr) {
 	defer t.mu.Unlock()
 	delete(t.entries, hwnd)
 }
+
+// IsBrowserProcess 判断进程名是否属于常见桌面浏览器。
+func IsBrowserProcess(procName string) bool {
+	p := strings.ToLower(strings.TrimSpace(procName))
+	p = strings.TrimSuffix(p, ".exe")
+	switch p {
+	case "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "edge":
+		return true
+	}
+	return false
+}
+
+// StripBrowserTitleSuffix 去掉常见浏览器的窗口标题后缀，提取当前标签页标题。
+func StripBrowserTitleSuffix(title string) string {
+	t := strings.TrimSpace(title)
+	suffixes := []string{
+		" - Google Chrome",
+		" - Microsoft\u200b Edge",
+		" - Microsoft Edge",
+		" — Mozilla Firefox",
+		" - Mozilla Firefox",
+		" - Brave",
+		" - Opera",
+		" - Vivaldi",
+		" - Chromium",
+	}
+	lower := strings.ToLower(t)
+	for _, s := range suffixes {
+		ls := strings.ToLower(s)
+		if strings.HasSuffix(lower, ls) {
+			return strings.TrimSpace(t[:len(t)-len(s)])
+		}
+	}
+	return t
+}
+
+// IsBrowserInternalTabTitle 判断浏览器当前标签页是否落入了下载页、新标签页、历史/设置/扩展等内部页面，
+// 用于在关闭漫画标签页后自动暂停翻译并隐藏覆盖层，避免误烧 Token。
+func IsBrowserInternalTabTitle(title string) bool {
+	tab := strings.ToLower(StripBrowserTitleSuffix(title))
+	if tab == "" {
+		return true
+	}
+	internalPrefixes := []string{
+		"chrome://",
+		"edge://",
+		"brave://",
+		"vivaldi://",
+		"opera://",
+		"about:",
+		"devtools://",
+	}
+	for _, p := range internalPrefixes {
+		if strings.HasPrefix(tab, p) {
+			return true
+		}
+	}
+	switch tab {
+	case "下载内容", "下载", "downloads", "download history", "ダウンロード",
+		"新标签页", "new tab", "新しいタブ", "inprivate", "无痕式标签页", "incognito tab",
+		"历史记录", "history", "履歴",
+		"设置", "settings", "設定",
+		"扩展程序", "扩展", "extensions", "拡張機能",
+		"书签", "书签管理器", "bookmarks", "bookmark manager", "ブックマーク",
+		"无标题", "untitled", "about:blank", "blank page", "空白页":
+		return true
+	}
+	return false
+}

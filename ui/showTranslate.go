@@ -386,6 +386,11 @@ var (
 )
 
 func (mw *MainWindow) resolveFixedTarget(allowReconnect bool) (hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow bool, err error) {
+	hwnd, clientBounds, targetRect, _, _, isWindow, err = mw.resolveFixedTargetInfo(allowReconnect)
+	return
+}
+
+func (mw *MainWindow) resolveFixedTargetInfo(allowReconnect bool) (hwnd uintptr, clientBounds, targetRect image.Rectangle, winTitle, winProc string, isWindow bool, err error) {
 	c := configs.Setting.Capture
 	if c.Mode == configs.CaptureModeWindow {
 		h := mw.boundHWND.Load()
@@ -393,15 +398,15 @@ func (mw *MainWindow) resolveFixedTarget(allowReconnect bool) (hwnd uintptr, cli
 			if cur, gErr := utils.GetWindowBounds(h); gErr == nil {
 				cb := cur.HitRect()
 				sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
-				return cur.Handle, cb, sub, true, nil
+				return cur.Handle, cb, sub, cur.Title, cur.Process, true, nil
 			}
 			// 句柄仍存在说明只是最小化/暂时隐藏，暂停抓取等待恢复，绝不乱跳其他窗口。
 			if utils.IsWindowAlive(h) {
-				return 0, image.Rectangle{}, image.Rectangle{}, true, errBoundWindowHidden
+				return 0, image.Rectangle{}, image.Rectangle{}, c.WindowTitle, c.WindowProcess, true, errBoundWindowHidden
 			}
 			// 原绑定窗口已关闭销毁：清空句柄并严禁自动重连到其他窗口（防止误烧云端 API）。
 			mw.boundHWND.Store(0)
-			return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("%w（%s），请重新选择窗口或按 %s", errBoundWindowClosed, c.WindowTitle, configs.Setting.HotKey.Capture)
+			return 0, image.Rectangle{}, image.Rectangle{}, c.WindowTitle, c.WindowProcess, true, fmt.Errorf("%w（%s），请重新选择窗口或按 %s", errBoundWindowClosed, c.WindowTitle, configs.Setting.HotKey.Capture)
 		}
 
 		// 仅在程序刚启动尚未持有 HWND 且用户主动触发时，按“进程+类名+标题”做严格重连。
@@ -412,18 +417,18 @@ func (mw *MainWindow) resolveFixedTarget(allowReconnect bool) (hwnd uintptr, cli
 					mw.boundHWND.Store(matched.Handle)
 					cb := matched.HitRect()
 					sub := utils.ResolveSubRect(cb, c.HasSubRect, c.SubRelX, c.SubRelY, c.SubRelW, c.SubRelH)
-					return matched.Handle, cb, sub, true, nil
+					return matched.Handle, cb, sub, matched.Title, matched.Process, true, nil
 				}
 			}
 		}
-		return 0, image.Rectangle{}, image.Rectangle{}, true, fmt.Errorf("未找到绑定窗口（%s），请重新选择窗口或按 %s", c.WindowTitle, configs.Setting.HotKey.Capture)
+		return 0, image.Rectangle{}, image.Rectangle{}, c.WindowTitle, c.WindowProcess, true, fmt.Errorf("未找到绑定窗口（%s），请重新选择窗口或按 %s", c.WindowTitle, configs.Setting.HotKey.Capture)
 	}
 
 	rect := FixedCaptureRect()
 	if rect.Empty() {
-		return 0, image.Rectangle{}, image.Rectangle{}, false, fmt.Errorf("请先绑定窗口或按 %s 框选翻译区域", configs.Setting.HotKey.Capture)
+		return 0, image.Rectangle{}, image.Rectangle{}, "", "", false, fmt.Errorf("请先绑定窗口或按 %s 框选翻译区域", configs.Setting.HotKey.Capture)
 	}
-	return 0, rect, rect, false, nil
+	return 0, rect, rect, "", "", false, nil
 }
 
 func (mw *MainWindow) captureFixedImage(hwnd uintptr, clientBounds, targetRect image.Rectangle, isWindow, hideUI bool) (*image.RGBA, error) {
@@ -572,8 +577,9 @@ func (mw *MainWindow) translateRectInternal(rect image.Rectangle, preCaptured *i
 		}
 	}()
 
+	scene := configs.GetSceneState()
 	fullBounds := img.Bounds()
-	contentRect := utils.FindContentBounds(img)
+	contentRect := computeTranslationContentRect(img, scene)
 	sendImg := image.Image(img)
 	if !contentRect.Empty() && contentRect != fullBounds {
 		sendImg = img.SubImage(contentRect)
@@ -965,6 +971,33 @@ func (mw *MainWindow) ToggleAutoWatch() {
 	go mw.runAutoWatchLoop(ctx)
 }
 
+func computeTranslationContentRect(img *image.RGBA, scene configs.SceneState) image.Rectangle {
+	if img == nil || img.Bounds().Empty() {
+		return image.Rectangle{}
+	}
+	fullBounds := img.Bounds()
+	base := fullBounds
+	// 漫画模式下用重点权重区（focus_box）直接裁掉浏览器标签栏、地址栏、书签栏与侧边栏，避免误译界面 UI；
+	// 游戏模式保留全图送入翻译，以免漏掉偶尔出现在对话框外的居中选项或角色名牌。
+	if scene.EffectiveScene == configs.SceneModeManga && scene.HasFocusRect {
+		if f := utils.ResolveSubRect(fullBounds, true, scene.FocusRelX, scene.FocusRelY, scene.FocusRelW, scene.FocusRelH); !f.Empty() && f.Dx() >= 80 && f.Dy() >= 80 {
+			base = f
+		}
+	}
+	sub := img
+	if base != fullBounds {
+		sub = utils.ToRGBA(img.SubImage(base))
+	}
+	trimmed := utils.FindContentBounds(sub)
+	if !trimmed.Empty() {
+		out := trimmed.Add(base.Min).Intersect(fullBounds)
+		if !out.Empty() {
+			return out
+		}
+	}
+	return base
+}
+
 func isFrameStable(d utils.FrameDiffMetrics) bool {
 	// 严格判定：避免漫画平滑翻页尾段提前抓拍发给 LLM。
 	return d.MAD < 0.5 && d.ChangedRatio < 0.002
@@ -979,6 +1012,10 @@ func isFrameStableForScene(d utils.FrameDiffMetrics, scene configs.SceneState) b
 		// 游戏无固定对话框区域：适度放宽全图散点粒子抖动容差。
 		return d.MAD < 1.0 && d.ChangedRatio < 0.012
 	}
+	if scene.EffectiveScene == configs.SceneModeManga && d.HasFocus {
+		// 漫画模式在正文权重区内保持严格翻页停稳检测，同时忽略标签栏/加载图标/下载动画变化。
+		return d.FocusMAD < 0.5 && d.FocusChangedRatio < 0.002
+	}
 	return isFrameStable(d)
 }
 
@@ -987,8 +1024,13 @@ func isSameFrame(d utils.FrameDiffMetrics) bool {
 }
 
 func isSameFrameForScene(d utils.FrameDiffMetrics, scene configs.SceneState) bool {
-	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
-		return d.FocusMAD < 0.9 && d.FocusChangedRatio < 0.008
+	if d.HasFocus {
+		if scene.EffectiveScene == configs.SceneModeGame {
+			return d.FocusMAD < 0.9 && d.FocusChangedRatio < 0.008
+		}
+		if scene.EffectiveScene == configs.SceneModeManga {
+			return d.FocusMAD < 1.2 && d.FocusChangedRatio < 0.006
+		}
 	}
 	return isSameFrame(d)
 }
@@ -1002,14 +1044,14 @@ func sceneSoftMovingParams(scene configs.SceneState) (tickLimit int, maxMAD floa
 }
 
 func sceneEffectiveMAD(d utils.FrameDiffMetrics, scene configs.SceneState) float64 {
-	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
+	if d.HasFocus && (scene.EffectiveScene == configs.SceneModeGame || scene.EffectiveScene == configs.SceneModeManga) {
 		return d.FocusMAD
 	}
 	return d.MAD
 }
 
 func sceneEffectiveChangedRatio(d utils.FrameDiffMetrics, scene configs.SceneState) float64 {
-	if scene.EffectiveScene == configs.SceneModeGame && d.HasFocus {
+	if d.HasFocus && (scene.EffectiveScene == configs.SceneModeGame || scene.EffectiveScene == configs.SceneModeManga) {
 		return d.FocusChangedRatio
 	}
 	return d.ChangedRatio
@@ -1170,11 +1212,12 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 		cooldownUntil      time.Time
 		lastDispatchAt     time.Time
 
-		hasPrev           bool
-		prevSig           [utils.FrameSigEdge * utils.FrameSigEdge]uint8
-		stableCount       int
-		softMovingTicks   int
-		translatedCurrent bool
+		hasPrev             bool
+		prevSig             [utils.FrameSigEdge * utils.FrameSigEdge]uint8
+		stableCount         int
+		softMovingTicks     int
+		translatedCurrent   bool
+		pausedOnInternalTab bool
 	)
 
 	// 若覆盖层无法从截屏排除，跳过屏幕区域自遮挡抓拍以免死循环（窗口 PrintWindow 模式不受影响）。
@@ -1185,7 +1228,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			hwnd, cb, targetRect, isWindow, err := mw.resolveFixedTarget(false)
+			hwnd, cb, targetRect, winTitle, winProc, isWindow, err := mw.resolveFixedTargetInfo(false)
 			if err != nil {
 				if errors.Is(err, errBoundWindowHidden) {
 					mw.cancelActiveTranslation()
@@ -1211,6 +1254,30 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				})
 				return
 			}
+			// 浏览器关闭漫画标签页后若落入下载页/新标签页/历史/设置/扩展等内部页，自动暂停翻译并隐藏覆盖层，避免误烧 Token。
+			boundTitle := configs.Setting.Capture.WindowTitle
+			if isWindow && utils.IsBrowserProcess(winProc) && winTitle != boundTitle && utils.IsBrowserInternalTabTitle(winTitle) {
+				mw.cancelActiveTranslation()
+				if mw.Overlay != nil && mw.Overlay.IsVisible() {
+					mw.hideOverlay()
+				}
+				hasPrev = false
+				stableCount = 0
+				softMovingTicks = 0
+				translatedCurrent = false
+				if !pausedOnInternalTab {
+					pausedOnInternalTab = true
+					logHelper.WriteInfo("检测到浏览器切换到内部页面，已自动暂停监测: title=%q", winTitle)
+					titleCopy := winTitle
+					fyne.Do(func() {
+						if mw.App != nil {
+							mw.App.SendNotification(fyne.NewNotification("已自动暂停翻译", "当前标签页为浏览器内部页面（"+titleCopy+"），切回正文后自动恢复"))
+						}
+					})
+				}
+				continue
+			}
+			pausedOnInternalTab = false
 			useOverlay := mw.useNativeOverlay()
 			if !isWindow && !canSilentRegionCapture && mw.Overlay != nil && mw.Overlay.IsVisible() {
 				continue

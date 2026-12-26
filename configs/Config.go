@@ -396,8 +396,8 @@ func GetSceneState() SceneState {
 		eff = det
 	}
 	hasFocus := Setting.Capture.HasFocusRect && Setting.Capture.FocusRelW > 0 && Setting.Capture.FocusRelH > 0
-	// 仅在游戏模式下启用重点权重区域，漫画模式始终全局判稳。
-	if eff != SceneModeGame {
+	// 漫画（排除浏览器标签栏/侧边栏）与游戏（锁定对话框区）均支持重点权重区域。
+	if eff != SceneModeGame && eff != SceneModeManga {
 		hasFocus = false
 	}
 	return SceneState{
@@ -432,7 +432,7 @@ func SetDetectedScene(scene string, hasFocus bool, rx, ry, rw, rh float64) {
 		scene = ""
 	}
 	Setting.Capture.DetectedScene = scene
-	if scene == SceneModeGame && hasFocus && rw > 0 && rh > 0 {
+	if (scene == SceneModeGame || scene == SceneModeManga) && hasFocus && rw > 0 && rh > 0 {
 		Setting.Capture.HasFocusRect = true
 		Setting.Capture.FocusRelX = rx
 		Setting.Capture.FocusRelY = ry

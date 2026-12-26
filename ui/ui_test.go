@@ -346,4 +346,40 @@ func TestSceneStabilityAndSummary(t *testing.T) {
 	if got := sceneModeSummary(gameFocus, true); got != "识别中..." {
 		t.Fatalf("unexpected detecting summary: %q", got)
 	}
+
+	// Manga mode with focus ROI ignores browser tab bar flicker while staying strict inside the comic viewport.
+	mangaFocus := configs.SceneState{
+		ConfiguredMode: configs.SceneModeAuto,
+		DetectedScene:  configs.SceneModeManga,
+		EffectiveScene: configs.SceneModeManga,
+		HasFocusRect:   true,
+		FocusRelX:      0.10, FocusRelY: 0.12, FocusRelW: 0.80, FocusRelH: 0.86,
+	}
+	tabBarDiff := utils.FrameDiffMetrics{
+		MAD: 2.8, ChangedRatio: 0.05,
+		HasFocus: true, FocusMAD: 0.05, FocusChangedRatio: 0.0005,
+	}
+	if !isFrameStableForScene(tabBarDiff, mangaFocus) {
+		t.Fatalf("expected manga focus ROI to ignore tab bar motion outside comic viewport")
+	}
+	if isFrameStableForScene(utils.FrameDiffMetrics{HasFocus: true, FocusMAD: 0.3, FocusChangedRatio: 0.005}, mangaFocus) {
+		t.Fatalf("expected manga focus ROI to stay strict on slide tail inside comic viewport")
+	}
+	if got := sceneModeSummary(mangaFocus, false); got != "自动 · 漫画（权重区 10%..90%, 12%..98%）" {
+		t.Fatalf("unexpected manga focus summary: %q", got)
+	}
+
+	// computeTranslationContentRect crops browser chrome only in manga mode, keeps full image in game mode.
+	canvas := image.NewRGBA(image.Rect(0, 0, 1000, 1000))
+	for i := 0; i < len(canvas.Pix); i += 4 {
+		canvas.Pix[i], canvas.Pix[i+1], canvas.Pix[i+2], canvas.Pix[i+3] = 20, 40, 60, 255
+	}
+	mangaCrop := computeTranslationContentRect(canvas, mangaFocus)
+	if mangaCrop != image.Rect(100, 120, 900, 980) {
+		t.Fatalf("expected manga focus crop (100,120)-(900,980), got %v", mangaCrop)
+	}
+	gameCrop := computeTranslationContentRect(canvas, gameFocus)
+	if gameCrop != canvas.Bounds() {
+		t.Fatalf("expected game mode to keep full bounds for off-box choices, got %v", gameCrop)
+	}
 }

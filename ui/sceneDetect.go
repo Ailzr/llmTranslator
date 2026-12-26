@@ -142,6 +142,10 @@ func formatSceneDetectedMessage(res llm.SceneResult) string {
 		}
 		return "游戏模式（已放宽背景粒子抖动容差）"
 	}
+	if res.HasFocus {
+		return fmt.Sprintf("漫画模式（已排除界面边缘，正文权重区 %d%%..%d%%, %d%%..%d%%）",
+			res.FocusBox[0]/10, res.FocusBox[2]/10, res.FocusBox[1]/10, res.FocusBox[3]/10)
+	}
 	return "漫画模式（严格整页翻页停稳检测）"
 }
 
@@ -161,6 +165,13 @@ func sceneModeSummary(state configs.SceneState, detecting bool) string {
 			}
 			return "游戏（抗背景粒子干扰）"
 		case configs.SceneModeManga:
+			if state.HasFocusRect {
+				x1 := int(state.FocusRelX * 100)
+				y1 := int(state.FocusRelY * 100)
+				x2 := int((state.FocusRelX + state.FocusRelW) * 100)
+				y2 := int((state.FocusRelY + state.FocusRelH) * 100)
+				return fmt.Sprintf("漫画（权重区 %d%%..%d%%, %d%%..%d%%）", x1, x2, y1, y2)
+			}
 			return "漫画（严格整页停稳）"
 		default:
 			return "未识别（默认均衡）"

@@ -61,13 +61,13 @@ func BuildMessages(req Request) (systemPrompt, userPrompt string) {
 		}
 	case ModeSceneClassify:
 		sys.WriteString(
-			"你是窗口场景分类器。请结合窗口进程名、标题和截图，判断当前画面属于“漫画（manga）”还是“游戏（game）”。\n" +
+			"你是窗口场景分类器。请结合窗口进程名、标题和截图，判断当前画面属于“漫画（manga）”还是“游戏（game）”，并提取正文重点权重区域 focus_box。\n" +
 				"严格只输出合法 JSON 对象，不要包含 Markdown 代码块或任何多余说明，格式如下：\n" +
-				`{"scene":"game","focus_box":[x1,y1,x2,y2],"reason":"简短说明"}` + "\n" +
+				`{"scene":"manga","focus_box":[x1,y1,x2,y2],"reason":"简短说明"}` + "\n" +
 				"规则：\n" +
 				"1. scene 只能是 \"manga\"（漫画/条漫阅读器/静态分格气泡）或 \"game\"（Galgame/视觉小说/RPG/二游/动态粒子背景）。\n" +
-				"2. 若 scene 为 \"game\" 且文字主要出现在固定区域（如底部对话框、字幕带、对白区域），请给出略微留边的 focus_box=[left,top,right,bottom]（0~1000 归一化整数坐标），用于忽略背景飘樱花/下雪/云朵/Live2D 等干扰。\n" +
-				"3. 若 scene 为 \"manga\" 或文字分散在全屏没有固定区域，请设 \"focus_box\": null。",
+				"2. 若 scene 为 \"manga\" 且窗口内存在非漫画界面（如浏览器标签栏、地址栏、书签栏、侧边栏、网页导航头、下载栏等），请返回排除这些 UI、完整覆盖漫画正文区域的 focus_box=[left,top,right,bottom]（0~1000 归一化整数坐标，四边略留余量）；若已是无多余 UI 的纯全屏漫画则设 null。\n" +
+				"3. 若 scene 为 \"game\" 且文字主要出现在固定区域（如底部对话框、字幕带、对白区域），请给出略微留边的 focus_box=[left,top,right,bottom]（0~1000），用于忽略背景飘樱花/下雪/云朵/Live2D 等干扰；若文字分散全屏则设 null。",
 		)
 	default:
 		sys.WriteString(fmt.Sprintf(

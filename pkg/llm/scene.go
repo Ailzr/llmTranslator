@@ -40,16 +40,14 @@ func ParseSceneResult(raw string, imgW, imgH int) (SceneResult, bool) {
 		Reason: strings.TrimSpace(extractFirstString(m, "reason", "note")),
 	}
 
-	if scene == "game" {
-		if boxVals, ok := extractFocusBox(m); ok {
-			if box, valid := normalizeBox(boxVals, imgW, imgH); valid {
-				bw := box[2] - box[0]
-				bh := box[3] - box[1]
-				// 忽略过小噪声框或几乎覆盖整屏的无效权重框
-				if bw >= 120 && bh >= 60 && float64(bw*bh) < float64(1000*1000)*0.92 {
-					res.HasFocus = true
-					res.FocusBox = box
-				}
+	if boxVals, ok := extractFocusBox(m); ok {
+		if box, valid := normalizeBox(boxVals, imgW, imgH); valid {
+			bw := box[2] - box[0]
+			bh := box[3] - box[1]
+			// 忽略过小噪声框或几乎覆盖整屏（>=96%）的无效权重框；保留去掉 5%~10% 浏览器标签栏后的漫画区域。
+			if bw >= 120 && bh >= 60 && float64(bw*bh) < float64(1000*1000)*0.96 {
+				res.HasFocus = true
+				res.FocusBox = box
 			}
 		}
 	}
@@ -83,7 +81,7 @@ func extractFocusBox(m map[string]any) ([4]float64, bool) {
 	return [4]float64{}, false
 }
 
-// ClassifyScene 发送一张低分辨率截图与进程名/标题给 VLM，判定是漫画还是游戏并提取游戏重点权重区域。
+// ClassifyScene 发送一张低分辨率截图与进程名/标题给 VLM，判定是漫画还是游戏并提取重点权重区域（游戏对话框区或排除浏览器标签栏的漫画正文区）。
 func ClassifyScene(ctx context.Context, imgData []byte, mime string, imgW, imgH int, processName, windowTitle string) (SceneResult, error) {
 	if len(imgData) == 0 {
 		return SceneResult{}, fmt.Errorf("场景识别截图为空")
@@ -102,7 +100,7 @@ func ClassifyScene(ctx context.Context, imgData []byte, mime string, imgW, imgH 
 	req.Stream = false
 
 	var meta strings.Builder
-	meta.WriteString("请判断该窗口是漫画（manga）还是游戏（game），如果是游戏且存在主对话/字幕区域，请返回重点权重框 focus_box。\n")
+	meta.WriteString("请判断该窗口是漫画（manga）还是游戏（game），并提取正文重点权重框 focus_box（漫画排除浏览器标签/地址栏/侧边栏，游戏锁定主对话/字幕区）。\n")
 	if p := strings.TrimSpace(processName); p != "" {
 		meta.WriteString("进程名: " + p + "\n")
 	}
