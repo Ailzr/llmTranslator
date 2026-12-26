@@ -56,8 +56,12 @@ func TestRendererOutputs(t *testing.T) {
 	if pill.RGBAAt(10, 180).A != 0 {
 		t.Fatalf("expected bottom-left corner of status pill canvas to remain transparent")
 	}
-	if pill.RGBAAt(380, 22).A == 0 {
-		t.Fatalf("expected top-right status pill area to be drawn")
+	if pill.RGBAAt(388, 12).A != 0 {
+		t.Fatalf("expected extreme top-right corner to remain transparent")
+	}
+	// h=200 => y1=clamp(200/12=16, 16, 110)=16, centered around x=200
+	if pill.RGBAAt(200, 30).A == 0 {
+		t.Fatalf("expected top-center status pill area to be drawn")
 	}
 
 	src := image.NewRGBA(image.Rect(0, 0, 400, 300))

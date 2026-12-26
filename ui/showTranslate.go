@@ -611,6 +611,15 @@ func (mw *MainWindow) ToggleAutoWatch() {
 	go mw.runAutoWatchLoop(ctx)
 }
 
+func isFrameStable(d utils.FrameDiffMetrics) bool {
+	// 严格判定：避免漫画平滑翻页尾段或 Galgame 逐字输出期间提前抓拍发给 LLM。
+	return d.MAD < 0.5 && d.ChangedRatio < 0.002
+}
+
+func isSameFrame(d utils.FrameDiffMetrics) bool {
+	return d.MAD < 1.2 && d.ChangedRatio < 0.006
+}
+
 func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 	defer logHelper.RecoverPanic("auto-watch-loop")
 	defer func() {
@@ -634,12 +643,12 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 		hasPrev           bool
 		prevSig           [utils.FrameSigEdge * utils.FrameSigEdge]uint8
 		stableCount       int
+		softMovingTicks   int
 		translatedCurrent bool
 	)
 
 	// 若覆盖层无法从截屏排除，跳过屏幕区域自遮挡抓拍以免死循环（窗口 PrintWindow 模式不受影响）。
 	canSilentRegionCapture := mw.Overlay == nil || mw.Overlay.IsExcludedFromCapture()
-	useOverlay := mw.useNativeOverlay()
 
 	for {
 		select {
@@ -650,6 +659,7 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			useOverlay := mw.useNativeOverlay()
 			if !isWindow && !canSilentRegionCapture && mw.Overlay != nil && mw.Overlay.IsVisible() {
 				continue
 			}
@@ -667,30 +677,54 @@ func (mw *MainWindow) runAutoWatchLoop(ctx context.Context) {
 				continue
 			}
 
-			diffPrev := utils.FrameDiffMAD(sig, prevSig)
+			diffPrev := utils.ComputeFrameDiff(sig, prevSig)
 			prevSig = sig
-			if diffPrev < 5.0 {
+			if isFrameStable(diffPrev) {
 				stableCount++
+				softMovingTicks = 0
 			} else {
-				stableCount = 0
-				translatedCurrent = false
-				sigMu.Lock()
-				hasInFlight = false
-				sigMu.Unlock()
-				// 画面开始滚动/翻页/打字变化时，取消旧请求并立刻提示用户已检测到变化。
-				mw.cancelActiveTranslation()
-				if useOverlay {
-					mw.showStatusOnTargetColored(targetRect, true, "等待稳定...", statusDotAmber)
+				// 仍处于平滑翻页或 Galgame 逐字输出阶段：若只是极小范围持续微动（如 Live2D 呼吸/眨眼），
+				// 在累计等待约 4~5 秒后允许兜底触发，以免永远卡在“等待稳定”。
+				if diffPrev.MAD < 2.5 {
+					softMovingTicks++
+				} else {
+					softMovingTicks = 0
 				}
-				continue
+				if diffPrev.MAD < 1.5 && translatedCurrent {
+					sigMu.Lock()
+					stillSame := hasLastTranslated && isSameFrame(utils.ComputeFrameDiff(sig, lastTranslatedSig))
+					sigMu.Unlock()
+					if stillSame {
+						continue
+					}
+				}
+				if softMovingTicks >= 12 && !translatedCurrent {
+					stableCount = 2
+					softMovingTicks = 0
+				} else {
+					stableCount = 0
+					translatedCurrent = false
+					sigMu.Lock()
+					hasInFlight = false
+					sigMu.Unlock()
+					mw.cancelActiveTranslation()
+					if useOverlay {
+						label := "等待画面稳定..."
+						if diffPrev.MAD < 1.5 && diffPrev.ChangedRatio < 0.04 {
+							label = "等待文字出完..."
+						}
+						mw.showStatusOnTargetColored(targetRect, true, label, statusDotAmber)
+					}
+					continue
+				}
 			}
 
 			if stableCount < 2 || translatedCurrent {
 				continue
 			}
 			sigMu.Lock()
-			sameAsTranslated := hasLastTranslated && utils.FrameDiffMAD(sig, lastTranslatedSig) <= 6.5
-			sameAsInFlight := hasInFlight && utils.FrameDiffMAD(sig, inFlightSig) <= 6.5
+			sameAsTranslated := hasLastTranslated && isSameFrame(utils.ComputeFrameDiff(sig, lastTranslatedSig))
+			sameAsInFlight := hasInFlight && isSameFrame(utils.ComputeFrameDiff(sig, inFlightSig))
 			sigMu.Unlock()
 			if sameAsTranslated || sameAsInFlight {
 				translatedCurrent = true

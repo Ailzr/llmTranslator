@@ -147,3 +147,20 @@ func TestInferProtocolAndModel(t *testing.T) {
 		t.Fatalf("custom model overwritten: got (%q, %q)", proto, model)
 	}
 }
+
+func TestFrameStabilityThresholds(t *testing.T) {
+	if !isFrameStable(utils.FrameDiffMetrics{MAD: 0.1, ChangedRatio: 0.0005}) {
+		t.Fatalf("expected nearly identical frame to be stable")
+	}
+	// Smooth page turn tail with low global MAD but many shifting cells
+	if isFrameStable(utils.FrameDiffMetrics{MAD: 0.4, ChangedRatio: 0.01}) {
+		t.Fatalf("expected shifting slide tail NOT to be stable")
+	}
+	// Single galgame character appearing
+	if isFrameStable(utils.FrameDiffMetrics{MAD: 0.8, ChangedRatio: 0.004}) {
+		t.Fatalf("expected typewriter character step NOT to be stable")
+	}
+	if !isSameFrame(utils.FrameDiffMetrics{MAD: 0.6, ChangedRatio: 0.003}) {
+		t.Fatalf("expected tiny noise jitter to count as same frame")
+	}
+}

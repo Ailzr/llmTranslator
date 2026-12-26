@@ -48,4 +48,14 @@ func TestFrameSignatureAndDiff(t *testing.T) {
 	if diff := FrameDiffMAD(sBlack, sWhite); diff < 250 {
 		t.Fatalf("black vs white diff=%f, expected ~255", diff)
 	}
+
+	// Simulate a single newly-typed galgame character inside a dialogue box.
+	typed := image.NewRGBA(image.Rect(0, 0, 200, 100))
+	draw.Draw(typed, typed.Bounds(), image.NewUniform(color.RGBA{R: 0, G: 0, B: 0, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(typed, image.Rect(40, 40, 56, 58), image.NewUniform(color.RGBA{R: 255, G: 255, B: 255, A: 255}), image.Point{}, draw.Src)
+	sTyped := ComputeFrameSignature(typed)
+	metrics := ComputeFrameDiff(sBlack, sTyped)
+	if metrics.ChangedRatio < 0.002 {
+		t.Fatalf("expected localized char change to be detected, got %+v", metrics)
+	}
 }

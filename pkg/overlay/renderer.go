@@ -212,12 +212,12 @@ func tokenizeForWrap(s string) []string {
 	return tokens
 }
 
-// RenderStatusPill 在透明 w×h 画布的右上角绘制紧凑半透明状态提示胶囊（如“翻译中... 2s”）。
+// RenderStatusPill 在透明 w×h 画布的顶部居中视野区绘制半透明状态提示胶囊（如“翻译中... 2s”）。
 func (r *Renderer) RenderStatusPill(w, h int, label string, opts RenderOptions) *image.RGBA {
 	return r.RenderStatusPillColored(w, h, label, color.NRGBA{R: 56, G: 189, B: 248, A: 255}, opts)
 }
 
-// RenderStatusPillColored 绘制带彩色状态指示圆点的右上角胶囊提示。
+// RenderStatusPillColored 绘制带彩色状态指示圆点的顶部居中胶囊提示，避免全屏窗口下跑到右上角控制按钮区域被忽略。
 func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor color.NRGBA, opts RenderOptions) *image.RGBA {
 	if w <= 0 || h <= 0 {
 		return nil
@@ -231,32 +231,35 @@ func (r *Renderer) RenderStatusPillColored(w, h int, label string, dotColor colo
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	fontSize := max(12, int(math.Round(14*float64(opts.FontScale))))
+	fontSize := max(14, int(math.Round(16*float64(opts.FontScale))))
 	face := r.fonts.FaceForSize(fontSize, opts.FontPath)
 	tw := font.MeasureString(face, label).Ceil()
 	metrics := face.Metrics()
 	ascent := metrics.Ascent.Ceil()
 	descent := metrics.Descent.Ceil()
 
-	dotSize := 8
-	dotGap := 7
-	padX, padY := 12, 6
-	pillW := min(w-8, tw+padX*2+dotSize+dotGap)
-	pillH := min(h-8, max(dotSize+padY*2, ascent+descent+padY*2))
-	if pillW < 24 || pillH < 18 {
+	dotSize := 10
+	dotGap := 8
+	padX, padY := 16, 8
+	pillW := min(w-12, tw+padX*2+dotSize+dotGap)
+	pillH := min(h-12, max(dotSize+padY*2, ascent+descent+padY*2))
+	if pillW < 28 || pillH < 20 {
 		return dst
 	}
 
-	margin := 10
-	x2 := w - margin
-	y1 := margin
-	x1 := max(margin, x2-pillW)
+	margin := 8
+	x1 := max(margin, (w-pillW)/2)
+	x2 := min(w-margin, x1+pillW)
+	y1 := clampInt(h/12, 16, 110)
+	if y1+pillH > h-margin {
+		y1 = max(margin, (h-pillH)/2)
+	}
 	y2 := min(h-margin, y1+pillH)
 	rect := image.Rect(x1, y1, x2, y2)
 
-	bg := color.NRGBA{R: 18, G: 20, B: 26, A: 225}
+	bg := color.NRGBA{R: 15, G: 18, B: 26, A: 235}
 	fillRoundedRect(dst, rect, float64(pillH)/2.0, bg)
-	strokeRoundedRect(dst, rect, float64(pillH)/2.0, 1.0, color.NRGBA{R: 255, G: 255, B: 255, A: 48})
+	strokeRoundedRect(dst, rect, float64(pillH)/2.0, 1.2, color.NRGBA{R: 255, G: 255, B: 255, A: 72})
 
 	dotX := x1 + padX
 	dotY := y1 + (rect.Dy()-dotSize)/2
