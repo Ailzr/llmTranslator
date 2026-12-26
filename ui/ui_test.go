@@ -226,3 +226,35 @@ func TestSetOfMarkMapping(t *testing.T) {
 		t.Fatalf("unexpected mapped blocks: %+v", mapped)
 	}
 }
+
+type mockOverlay struct {
+	visible bool
+	hides   int
+}
+
+func (m *mockOverlay) Show(image.Rectangle, *image.RGBA) error { m.visible = true; return nil }
+func (m *mockOverlay) Hide()                                   { m.visible = false; m.hides++ }
+func (m *mockOverlay) SetAnchorWindow(uintptr)                 {}
+func (m *mockOverlay) IsVisible() bool                         { return m.visible }
+func (m *mockOverlay) IsExcludedFromCapture() bool             { return true }
+func (m *mockOverlay) Close()                                  {}
+
+func TestStopAutoWatchHidesOverlayAndCancels(t *testing.T) {
+	ov := &mockOverlay{visible: true}
+	canceled := false
+	w := &MainWindow{
+		Overlay:         ov,
+		cancelTranslate: func() { canceled = true },
+	}
+	w.autoWatchActive.Store(true)
+	w.stopAutoWatch()
+	if w.autoWatchActive.Load() {
+		t.Fatalf("expected autoWatchActive=false")
+	}
+	if !canceled {
+		t.Fatalf("expected in-flight translation to be canceled when stopping auto-watch")
+	}
+	if ov.visible || ov.hides != 1 {
+		t.Fatalf("expected overlay hidden immediately on stopAutoWatch, got visible=%v hides=%d", ov.visible, ov.hides)
+	}
+}

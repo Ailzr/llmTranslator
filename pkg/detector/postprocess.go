@@ -9,10 +9,12 @@ import (
 )
 
 const (
+	minScoreBubble     = float32(0.45)
 	minScoreTextBubble = float32(0.35)
 	minScoreTextFree   = float32(0.50)
 	nmsIoUThresh       = 0.45
 	containThresh      = 0.85
+	mergeOverlapThresh = 0.20
 	maxDetectedBoxes   = 40
 )
 
@@ -42,7 +44,8 @@ func PreprocessStretchRGB(src image.Image) []float32 {
 	return out
 }
 
-// PostprocessDetections 过滤文字框、执行类别无关 NMS 与嵌套去重，并按日漫自然阅读顺序编号（1..N）。
+// PostprocessDetections 过滤文字框、执行类别无关 NMS 与嵌套去重，
+// 合并被模型拆分的同一气泡/重叠文字框，并按日漫自然阅读顺序编号（1..N）。
 func PostprocessDetections(raw []RawDetection, imgBounds image.Rectangle) []Box {
 	if len(raw) == 0 || imgBounds.Empty() {
 		return nil
@@ -62,34 +65,34 @@ func PostprocessDetections(raw []RawDetection, imgBounds image.Rectangle) []Box 
 		return image.Rect(ix1, iy1, ix2, iy2)
 	}
 
+	bubbles := make([]Box, 0, 16)
 	texts := make([]Box, 0, len(raw))
 	for _, d := range raw {
-		switch d.Class {
-		case ClassTextBubble:
-			if d.Score < minScoreTextBubble {
-				continue
-			}
-		case ClassTextFree:
-			// 对话外文字提高置信度下限，减少低分拟声词/浏览器 UI 误框。
-			if d.Score < minScoreTextFree {
-				continue
-			}
-		default:
-			continue
-		}
 		rect := clampBox(d.X1, d.Y1, d.X2, d.Y2)
 		if rect.Dx() < 12 || rect.Dy() < 12 || rect.Dx()*rect.Dy() < 220 {
 			continue
 		}
-		texts = append(texts, Box{
-			Class: d.Class,
-			Score: d.Score,
-			Rect:  rect,
-		})
+		switch d.Class {
+		case ClassBubble:
+			if d.Score >= minScoreBubble {
+				bubbles = append(bubbles, Box{Class: d.Class, Score: d.Score, Rect: rect})
+			}
+		case ClassTextBubble:
+			if d.Score >= minScoreTextBubble {
+				texts = append(texts, Box{Class: d.Class, Score: d.Score, Rect: rect})
+			}
+		case ClassTextFree:
+			// 对话外文字提高置信度下限，减少低分拟声词/浏览器 UI 误框。
+			if d.Score >= minScoreTextFree {
+				texts = append(texts, Box{Class: d.Class, Score: d.Score, Rect: rect})
+			}
+		}
 	}
 	if len(texts) == 0 {
 		return nil
 	}
+
+	bubbles = nmsBoxes(bubbles, 0.50)
 
 	// 优先保留更高置信度；分差极小时优先保留 text_bubble（气泡内对话更贴合文字区域）。
 	sort.Slice(texts, func(i, j int) bool {
@@ -126,11 +129,126 @@ func PostprocessDetections(raw []RawDetection, imgBounds image.Rectangle) []Box 
 		}
 	}
 
+	kept = mergeSplitAndOverlappingBoxes(kept, bubbles)
+
 	SortMangaReadingOrder(kept, h)
 	for i := range kept {
 		kept[i].ID = i + 1
 	}
 	return kept
+}
+
+func nmsBoxes(boxes []Box, iouThresh float64) []Box {
+	if len(boxes) <= 1 {
+		return boxes
+	}
+	sort.Slice(boxes, func(i, j int) bool {
+		return boxes[i].Score > boxes[j].Score
+	})
+	out := make([]Box, 0, len(boxes))
+	for _, cand := range boxes {
+		dup := false
+		for _, prev := range out {
+			if rectIoU(cand.Rect, prev.Rect) >= iouThresh {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+func enclosingBubbleIndex(textRect image.Rectangle, bubbles []Box) int {
+	bestIdx := -1
+	bestArea := 0
+	textArea := float64(textRect.Dx() * textRect.Dy())
+	if textArea <= 0 {
+		return -1
+	}
+	for i, b := range bubbles {
+		inter := textRect.Intersect(b.Rect)
+		if inter.Empty() {
+			continue
+		}
+		if float64(inter.Dx()*inter.Dy())/textArea < 0.70 {
+			continue
+		}
+		area := b.Rect.Dx() * b.Rect.Dy()
+		if bestIdx == -1 || area < bestArea {
+			bestIdx = i
+			bestArea = area
+		}
+	}
+	return bestIdx
+}
+
+func rectMinGap(a, b image.Rectangle) int {
+	gx := 0
+	if a.Max.X < b.Min.X {
+		gx = b.Min.X - a.Max.X
+	} else if b.Max.X < a.Min.X {
+		gx = a.Min.X - b.Max.X
+	}
+	gy := 0
+	if a.Max.Y < b.Min.Y {
+		gy = b.Min.Y - a.Max.Y
+	} else if b.Max.Y < a.Min.Y {
+		gy = a.Min.Y - b.Max.Y
+	}
+	if gx > gy {
+		return gx
+	}
+	return gy
+}
+
+func mergeSplitAndOverlappingBoxes(texts, bubbles []Box) []Box {
+	if len(texts) <= 1 {
+		return texts
+	}
+	out := make([]Box, len(texts))
+	copy(out, texts)
+
+	merged := true
+	for merged {
+		merged = false
+		for i := 0; i < len(out); i++ {
+			bi := enclosingBubbleIndex(out[i].Rect, bubbles)
+			for j := i + 1; j < len(out); j++ {
+				shouldMerge := false
+				// 规则 1：两个文字框显著重叠（>=20% 较小框面积），直接合并为单一覆盖框避免译文打架。
+				if overlapOverMin(out[i].Rect, out[j].Rect) >= mergeOverlapThresh {
+					shouldMerge = true
+				} else if bi >= 0 && bi == enclosingBubbleIndex(out[j].Rect, bubbles) {
+					// 规则 2：落在同一个 speech bubble 气泡容器内且相邻极近（典型如被拆开的多列日文台词）。
+					shortSide := min(min(out[i].Rect.Dx(), out[i].Rect.Dy()), min(out[j].Rect.Dx(), out[j].Rect.Dy()))
+					maxGap := max(12, shortSide/3)
+					if rectMinGap(out[i].Rect, out[j].Rect) <= maxGap {
+						shouldMerge = true
+					}
+				}
+				if !shouldMerge {
+					continue
+				}
+				out[i].Rect = out[i].Rect.Union(out[j].Rect)
+				if out[j].Score > out[i].Score {
+					out[i].Score = out[j].Score
+				}
+				if out[j].Class == ClassTextBubble {
+					out[i].Class = ClassTextBubble
+				}
+				out = append(out[:j], out[j+1:]...)
+				merged = true
+				break
+			}
+			if merged {
+				break
+			}
+		}
+	}
+	return out
 }
 
 // SortMangaReadingOrder 按大致行带从上到下、同行带内从右到左排列（贴合日漫阅读顺序）。

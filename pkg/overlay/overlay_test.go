@@ -219,3 +219,22 @@ func TestComputeZOrderInsertAfter(t *testing.T) {
 		t.Fatalf("expected topmost insert behind taskbar (%d), got ins=%v demote=%v move=%v", taskbar, ins, demote, move)
 	}
 }
+
+func TestResolvePreparedOverlaps(t *testing.T) {
+	items := []preparedBlock{
+		{rect: image.Rect(100, 100, 200, 300)},
+		{rect: image.Rect(180, 110, 280, 310)},
+	}
+	resolvePreparedOverlaps(items)
+	if !items[0].rect.Intersect(items[1].rect).Empty() {
+		t.Fatalf("expected horizontal overlap resolved, got %v and %v", items[0].rect, items[1].rect)
+	}
+	vItems := []preparedBlock{
+		{rect: image.Rect(100, 100, 300, 180)},
+		{rect: image.Rect(105, 160, 295, 240)},
+	}
+	resolvePreparedOverlaps(vItems)
+	if !vItems[0].rect.Intersect(vItems[1].rect).Empty() {
+		t.Fatalf("expected vertical overlap resolved, got %v and %v", vItems[0].rect, vItems[1].rect)
+	}
+}

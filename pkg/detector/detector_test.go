@@ -91,3 +91,32 @@ func TestDrawNumberedBoxesDoesNotMutateSource(t *testing.T) {
 		t.Fatalf("expected badge background above box 1")
 	}
 }
+
+func TestMergeSplitAndOverlappingBoxes(t *testing.T) {
+	raw := []RawDetection{
+		// Single speech balloon containing two slightly separated text fragments (like Frieren panel).
+		{Class: ClassBubble, Score: 0.95, X1: 300, Y1: 180, X2: 620, Y2: 600},
+		{Class: ClassTextBubble, Score: 0.85, X1: 480, Y1: 210, X2: 590, Y2: 520},
+		{Class: ClassTextBubble, Score: 0.80, X1: 340, Y1: 260, X2: 468, Y2: 560},
+		// Separate bubble outside the first balloon must stay separate.
+		{Class: ClassBubble, Score: 0.92, X1: 80, Y1: 180, X2: 260, Y2: 520},
+		{Class: ClassTextBubble, Score: 0.88, X1: 110, Y1: 220, X2: 230, Y2: 480},
+		// Two overlapping text_free fragments with NO bubble container (>=20% overlap of min area).
+		{Class: ClassTextFree, Score: 0.78, X1: 700, Y1: 100, X2: 820, Y2: 300},
+		{Class: ClassTextFree, Score: 0.75, X1: 780, Y1: 140, X2: 900, Y2: 340},
+	}
+	got := PostprocessDetections(raw, image.Rect(0, 0, 1000, 800))
+	if len(got) != 3 {
+		t.Fatalf("expected 3 merged regions, got %d: %+v", len(got), got)
+	}
+	// Union of the split bubble should span [340..590, 210..560].
+	foundMergedBubble := false
+	for _, b := range got {
+		if b.Rect == image.Rect(340, 210, 590, 560) {
+			foundMergedBubble = true
+		}
+	}
+	if !foundMergedBubble {
+		t.Fatalf("expected split same-bubble text merged into [340,210]-[590,560], got %+v", got)
+	}
+}

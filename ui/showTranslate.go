@@ -897,6 +897,11 @@ func (mw *MainWindow) stopAutoWatch() {
 		cancel()
 	}
 	mw.autoWatchActive.Store(false)
+	// 关闭自动监测时立即取消在途请求并隐藏覆盖层，避免旧页面译文一直滞留屏幕。
+	mw.cancelActiveTranslation()
+	if mw.Overlay != nil && mw.Overlay.IsVisible() {
+		mw.Overlay.Hide()
+	}
 	mw.notifyStateChanged()
 }
 

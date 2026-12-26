@@ -335,6 +335,7 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 	defer r.mu.Unlock()
 
 	canvasBounds := image.Rect(0, 0, w, h)
+	prepared := make([]preparedBlock, 0, len(blocks))
 
 	for _, blk := range blocks {
 		text := strings.TrimSpace(blk.Text)
@@ -357,19 +358,33 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 			// 模型在纯空白留白区幻觉出的“幽灵框”不含任何原文墨迹，直接跳过以免悬浮遮挡留白。
 			continue
 		}
+		prepared = append(prepared, preparedBlock{
+			rect:    rect,
+			sampled: sampled,
+			isLight: isLight,
+			text:    text,
+		})
+	}
 
+	resolvePreparedOverlaps(prepared)
+
+	for _, item := range prepared {
+		rect := item.rect
+		if rect.Dx() < 8 || rect.Dy() < 8 {
+			continue
+		}
 		// 原位替换层使用 100% 不透明底色，彻底消除白底黑字漫画原文透影残影。
 		var bgCol, fgCol color.NRGBA
-		if isLight {
-			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: 255}
+		if item.isLight {
+			bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
 			fgCol = color.NRGBA{R: 20, G: 20, B: 24, A: 255}
 		} else {
-			bgCol = color.NRGBA{R: sampled.R, G: sampled.G, B: sampled.B, A: 255}
+			bgCol = color.NRGBA{R: item.sampled.R, G: item.sampled.G, B: item.sampled.B, A: 255}
 			fgCol = color.NRGBA{R: 248, G: 250, B: 252, A: 255}
 		}
 
 		radius := min(10.0, float64(min(rect.Dx(), rect.Dy()))*0.25)
-		if isLight {
+		if item.isLight {
 			// 浅色漫画气泡采用更柔和的椭圆圆角，减少方角探出气泡轮廓。
 			radius = min(18.0, float64(min(rect.Dx(), rect.Dy()))*0.32)
 		}
@@ -391,16 +406,67 @@ func (r *Renderer) RenderInPlaceBlocks(w, h int, src *image.RGBA, blocks []llm.R
 		if maxSize > 32 {
 			maxSize = 32
 		}
-		if shouldRenderVertical(inner, text) {
-			face, cols, colW, stepY := r.fitVerticalTextInBox(text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
+		if shouldRenderVertical(inner, item.text) {
+			face, cols, colW, stepY := r.fitVerticalTextInBox(item.text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
 			drawVerticalColumnsCentered(dst, inner, face, cols, colW, stepY, fgCol)
 			continue
 		}
-		face, lines, lineH := r.fitTextInBox(text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
+		face, lines, lineH := r.fitTextInBox(item.text, inner.Dx(), inner.Dy(), 8, maxSize, opts.FontPath)
 		drawLinesCentered(dst, inner, face, lines, lineH, fgCol)
 	}
 
 	return dst
+}
+
+type preparedBlock struct {
+	rect    image.Rectangle
+	sampled color.NRGBA
+	isLight bool
+	text    string
+}
+
+// resolvePreparedOverlaps 沿重叠较浅的轴向居中拉开相邻覆盖框（保留 2px 缝隙），防止译文相互压盖。
+func resolvePreparedOverlaps(items []preparedBlock) {
+	const (
+		halfGap = 1
+		minSide = 14
+	)
+	for i := 0; i < len(items); i++ {
+		for j := i + 1; j < len(items); j++ {
+			a, b := items[i].rect, items[j].rect
+			inter := a.Intersect(b)
+			if inter.Empty() {
+				continue
+			}
+			if inter.Dx() <= inter.Dy() {
+				mid := (inter.Min.X + inter.Max.X) / 2
+				na, nb := a, b
+				if a.Min.X+a.Max.X <= b.Min.X+b.Max.X {
+					na.Max.X = mid - halfGap
+					nb.Min.X = mid + halfGap
+				} else {
+					nb.Max.X = mid - halfGap
+					na.Min.X = mid + halfGap
+				}
+				if na.Dx() >= minSide && nb.Dx() >= minSide {
+					items[i].rect, items[j].rect = na, nb
+				}
+				continue
+			}
+			mid := (inter.Min.Y + inter.Max.Y) / 2
+			na, nb := a, b
+			if a.Min.Y+a.Max.Y <= b.Min.Y+b.Max.Y {
+				na.Max.Y = mid - halfGap
+				nb.Min.Y = mid + halfGap
+			} else {
+				nb.Max.Y = mid - halfGap
+				na.Min.Y = mid + halfGap
+			}
+			if na.Dy() >= minSide && nb.Dy() >= minSide {
+				items[i].rect, items[j].rect = na, nb
+			}
+		}
+	}
 }
 
 func hasCJKRunes(s string) bool {
